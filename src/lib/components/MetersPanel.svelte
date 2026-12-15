@@ -2,7 +2,8 @@
   import { untrack } from "svelte";
   import type { Side } from "../types";
   import { settings } from "../stores/settings.svelte";
-  import { meters, type AgentSession } from "../stores/meters.svelte";
+  import { terminal } from "../stores/terminal.svelte";
+  import { meters, type AgentSession, type TermMeter } from "../stores/meters.svelte";
   import { pct, gib, level, tokens, age, resetAt } from "../meters/format";
 
   let { side }: { side: Side } = $props();
@@ -11,10 +12,33 @@
   $effect(() => untrack(() => meters.acquireSys()));
   $effect(() => untrack(() => meters.acquireAgents()));
 
+  /** Bridge reports for terminals that are still open, newest first. */
+  const termRows = $derived.by(() => {
+    const out: { m: TermMeter; name: string }[] = [];
+    for (const m of meters.termMeters) {
+      const t = terminal.sessions.find((s) => s.id === m.id);
+      if (t) out.push({ m, name: t.custom || t.title || t.label });
+    }
+    return out.sort((a, b) => b.m.updated_at - a.m.updated_at);
+  });
+
+  /** Plan limits are per account: show the freshest report once. */
+  const plan = $derived.by(() => {
+    let best: TermMeter | null = null;
+    for (const m of meters.termMeters) {
+      if ((m.five_hour || m.seven_day) && (!best || m.updated_at > best.updated_at)) best = m;
+    }
+    return best;
+  });
+
+  /** Sessions already shown through the bridge are not listed twice. */
+  const bridged = $derived(new Set(meters.termMeters.map((m) => m.session_id).filter(Boolean)));
+
   /** Sessions grouped by folder, newest first. */
   const folders = $derived.by(() => {
     const map = new Map<string, AgentSession[]>();
     for (const s of meters.agents) {
+      if (bridged.has(s.session_id)) continue;
       const list = map.get(s.cwd) ?? [];
       list.push(s);
       map.set(s.cwd, list);
@@ -90,9 +114,49 @@
     {/if}
 
     <div class="mt-section">Agents <span class="mt-sub">Claude Code</span></div>
+    {#if plan}
+      <div class="mt-row">
+        <span class="mt-label">Plan limits</span>
+        <span class="mt-val mt-age" title="Last report">{age(plan.updated_at, now)}</span>
+      </div>
+      {#each [["5-hour", plan.five_hour], ["Weekly", plan.seven_day]] as const as [name, w] (name)}
+        {#if w}
+          <div class="mt-row">
+            <span class="mt-label">{name}</span>
+            <span class="mt-val">{pct(w.used_percentage / 100)}{#if w.resets_at} · {resetAt(w.resets_at)}{/if}</span>
+          </div>
+          <div class="mt-bar">
+            <span class="mt-fill {level(w.used_percentage / 100)}" style="width: {width(w.used_percentage / 100)}"></span>
+          </div>
+        {/if}
+      {/each}
+    {/if}
+    {#each termRows as { m, name } (m.id)}
+      {@const share = m.context_used != null && m.context_size ? m.context_used / m.context_size : null}
+      <div class="mt-folder" title="Terminal">{name}</div>
+      <div class="mt-agent">
+        <div class="mt-row">
+          <span class="mt-label mt-model">{m.model ?? "model n/a"}</span>
+          <span class="mt-val mt-age" title="Last report">{age(m.updated_at, now)}</span>
+        </div>
+        <div class="mt-row">
+          <span class="mt-label">Context</span>
+          <span class="mt-val">{tokens(m.context_used)} / {tokens(m.context_size)}</span>
+        </div>
+        <div class="mt-bar" class:unknown={share == null}>
+          <span class="mt-fill {level(share)}" style="width: {width(share)}"></span>
+        </div>
+        {#if m.cost_usd != null}
+          <div class="mt-row">
+            <span class="mt-label">Cost <span class="muted-inline">estimate</span></span>
+            <span class="mt-val">${m.cost_usd.toFixed(2)}</span>
+          </div>
+        {/if}
+      </div>
+    {/each}
     {#if !meters.agentsAt}
       <div class="mt-note">Reading…</div>
-    {:else if !folders.length}
+    {:else if !folders.length && !termRows.length}
       <div class="mt-note">No Claude Code session in the last 6 hours for the open folder or local terminals.</div>
     {/if}
     {#each folders as f (f.cwd)}
@@ -128,5 +192,8 @@
         </div>
       {/each}
     {/each}
+    {#if meters.agentsAt && !meters.termMeters.length}
+      <div class="mt-note">Context % and plan limits need the status line bridge: Settings, Terminal, Meters.</div>
+    {/if}
   </div>
 </aside>

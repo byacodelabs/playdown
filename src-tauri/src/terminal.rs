@@ -232,6 +232,12 @@ fn open_local(
         }
     }
     cmd.env("TERM", "xterm-256color");
+    // Lets the opt-in status line bridge (meter_bridge.rs) file what Claude
+    // Code reports under this terminal's id.
+    if let Some(dir) = crate::meter_bridge::dir() {
+        cmd.env("PLAYDOWN_TERM_ID", id);
+        cmd.env("PLAYDOWN_METER_DIR", dir);
+    }
     // Exit-code reporting, zsh only. If the shim can't be set up, the shell
     // simply starts without it.
     if integrate && wants_zsh_shim(&shell) {
@@ -316,6 +322,7 @@ pub fn term_close(
         TerminalState::end(&id, s);
     }
     crate::bridge::drop_session(&hub, &id);
+    crate::meter_bridge::forget(&id);
     Ok(())
 }
 

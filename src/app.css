@@ -2879,3 +2879,15 @@ kbd {
   font-size: 11px;
   color: var(--danger);
 }
+.setting-snippet {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg-soft);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+  -webkit-user-select: text;
+}

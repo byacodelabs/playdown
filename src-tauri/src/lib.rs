@@ -2,6 +2,7 @@ mod agent_usage;
 mod bridge;
 mod git;
 mod html_preview;
+mod meter_bridge;
 mod meters;
 mod proc;
 mod remote;
@@ -564,6 +565,7 @@ pub fn run() {
         })
         .setup(|app| {
             setup_menu(app)?;
+            meter_bridge::init(app.handle());
             let hub = app.state::<bridge::Hub>().inner().clone();
             let servers = servers::Servers::new(std::sync::Arc::new(servers::TauriSink {
                 app: app.handle().clone(),
@@ -598,6 +600,8 @@ pub fn run() {
             list_dir_tree,
             meters::sys_sample,
             agent_usage::agent_usage,
+            meter_bridge::agent_meters,
+            meter_bridge::meter_setup,
             is_dir,
             read_file,
             write_file,

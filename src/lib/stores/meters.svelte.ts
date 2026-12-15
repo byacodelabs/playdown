@@ -25,6 +25,25 @@ export interface AgentSession {
   last_activity: number | null;
 }
 
+export interface LimitWindow {
+  used_percentage: number;
+  resets_at: number | null;
+}
+
+/** What Claude Code's status line last reported in one terminal (opt-in
+ *  bridge, see meter_bridge.rs). */
+export interface TermMeter {
+  id: string;
+  session_id: string | null;
+  model: string | null;
+  context_size: number | null;
+  context_used: number | null;
+  five_hour: LimitWindow | null;
+  seven_day: LimitWindow | null;
+  cost_usd: number | null;
+  updated_at: number;
+}
+
 const SYS_EVERY_MS = 2000;
 const AGENTS_EVERY_MS = 5000;
 
@@ -47,6 +66,7 @@ export function agentFolders(): string[] {
 class Meters {
   sys = $state<SysSample | null>(null);
   agents = $state<AgentSession[]>([]);
+  termMeters = $state<TermMeter[]>([]);
   /** When agents was last read (ms), 0 = not yet. */
   agentsAt = $state(0);
 
@@ -121,14 +141,15 @@ class Meters {
     // A slow disk must not stack calls on top of each other.
     if (this.agentBusy) return;
     const cwds = agentFolders();
-    if (!cwds.length) {
-      this.agents = [];
-      this.agentsAt = Date.now();
-      return;
-    }
+    const ids = terminal.sessions.filter((s) => !s.server).map((s) => s.id);
     this.agentBusy = true;
     try {
-      this.agents = await invoke<AgentSession[]>("agent_usage", { cwds });
+      const [agents, termMeters] = await Promise.all([
+        cwds.length ? invoke<AgentSession[]>("agent_usage", { cwds }) : Promise.resolve([]),
+        ids.length ? invoke<TermMeter[]>("agent_meters", { ids }) : Promise.resolve([]),
+      ]);
+      this.agents = agents;
+      this.termMeters = termMeters;
       this.agentsAt = Date.now();
     } catch (e) {
       console.error("agent_usage failed:", e);

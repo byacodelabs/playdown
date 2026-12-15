@@ -160,6 +160,7 @@ impl Tally {
     }
 
     fn reply(&mut self, line: Line) {
+        let reported = line.quota.is_some();
         if let Some(q) = line.quota {
             self.quota = Some((
                 q.status.unwrap_or_default(),
@@ -193,6 +194,11 @@ impl Tally {
             }
         }
         self.totals.add(t);
+        // A real reply after a refusal means the limit no longer blocks this
+        // session (it reset, or it only covered another model).
+        if !reported {
+            self.quota = None;
+        }
         // Subagent replies count toward the totals but not the main context.
         if !line.sidechain.unwrap_or(false) {
             self.model = Some(model);
@@ -542,6 +548,21 @@ mod tests {
         assert_eq!(t.limit(3000), None);
         t.quota = Some(("allowed".into(), "five_hour".into(), Some(9999)));
         assert_eq!(t.limit(1000), None);
+    }
+
+    #[test]
+    fn real_reply_after_refusal_clears_the_limit() {
+        let refusal = r#"{"type":"assistant","quotaLimits":{"status":"rejected","resetsAt":2000,"rateLimitType":"seven_day"},"message":{"model":"<synthetic>","usage":{"input_tokens":0}}}"#;
+        let t = tally(&[
+            refusal.into(),
+            reply("m1", "r1", "claude-x", 1, 1, 1, 1, false),
+        ]);
+        assert_eq!(t.limit(1000), None);
+        let t = tally(&[
+            reply("m1", "r1", "claude-x", 1, 1, 1, 1, false),
+            refusal.into(),
+        ]);
+        assert!(t.limit(1000).is_some());
     }
 
     #[test]
