@@ -1,4 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
+import { terminal } from "./terminal.svelte";
+import { workspace } from "./workspace.svelte";
+import { splitRemote } from "../tauri/fs";
 
 export interface SysSample {
   cpu_busy: number | null;
@@ -8,17 +11,51 @@ export interface SysSample {
   pressure: "normal" | "warn" | "critical" | null;
 }
 
+export interface AgentSession {
+  session_id: string;
+  cwd: string;
+  model: string | null;
+  context_tokens: number | null;
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  cost_usd: number | null;
+  limit: { kind: string; resets_at: number } | null;
+  last_activity: number | null;
+}
+
 const SYS_EVERY_MS = 2000;
+const AGENTS_EVERY_MS = 5000;
+
+/** Local folders whose Claude Code sessions are worth reading: each local
+ *  terminal's start folder (a worktree, say) and the open folder. */
+export function agentFolders(): string[] {
+  const out = new Set<string>();
+  for (const s of terminal.sessions) {
+    if (s.server) continue;
+    const dir = s.cwd ?? workspace.root;
+    if (dir && !splitRemote(dir)) out.add(dir);
+  }
+  if (workspace.root && !splitRemote(workspace.root)) out.add(workspace.root);
+  return [...out];
+}
 
 /** Meter readings, taken only while something on screen shows them.
  *  Each view holds a lease (acquire...() returns its release); with no lease,
  *  or with the window hidden, no timer runs and nothing is read. */
 class Meters {
   sys = $state<SysSample | null>(null);
+  agents = $state<AgentSession[]>([]);
+  /** When agents was last read (ms), 0 = not yet. */
+  agentsAt = $state(0);
 
   private sysLeases = 0;
   private sysTimer: ReturnType<typeof setInterval> | undefined;
   private sysWarmup: ReturnType<typeof setTimeout> | undefined;
+  private agentLeases = 0;
+  private agentTimer: ReturnType<typeof setInterval> | undefined;
+  private agentBusy = false;
 
   acquireSys(): () => void {
     this.sysLeases++;
@@ -32,9 +69,22 @@ class Meters {
     };
   }
 
-  /** Start or stop the timer to match leases and window visibility. */
+  acquireAgents(): () => void {
+    this.agentLeases++;
+    this.syncAgents();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.agentLeases--;
+      this.syncAgents();
+    };
+  }
+
+  /** Start or stop the timers to match leases and window visibility. */
   sync() {
     this.syncSys();
+    this.syncAgents();
   }
 
   private visible(): boolean {
@@ -53,6 +103,37 @@ class Meters {
       clearInterval(this.sysTimer);
       clearTimeout(this.sysWarmup);
       this.sysTimer = undefined;
+    }
+  }
+
+  private syncAgents() {
+    const want = this.agentLeases > 0 && this.visible();
+    if (want && !this.agentTimer) {
+      void this.readAgents();
+      this.agentTimer = setInterval(() => void this.readAgents(), AGENTS_EVERY_MS);
+    } else if (!want && this.agentTimer) {
+      clearInterval(this.agentTimer);
+      this.agentTimer = undefined;
+    }
+  }
+
+  private async readAgents() {
+    // A slow disk must not stack calls on top of each other.
+    if (this.agentBusy) return;
+    const cwds = agentFolders();
+    if (!cwds.length) {
+      this.agents = [];
+      this.agentsAt = Date.now();
+      return;
+    }
+    this.agentBusy = true;
+    try {
+      this.agents = await invoke<AgentSession[]>("agent_usage", { cwds });
+      this.agentsAt = Date.now();
+    } catch (e) {
+      console.error("agent_usage failed:", e);
+    } finally {
+      this.agentBusy = false;
     }
   }
 

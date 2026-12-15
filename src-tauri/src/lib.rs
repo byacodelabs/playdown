@@ -1,3 +1,4 @@
+mod agent_usage;
 mod bridge;
 mod git;
 mod html_preview;
@@ -596,6 +597,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_dir_tree,
             meters::sys_sample,
+            agent_usage::agent_usage,
             is_dir,
             read_file,
             write_file,

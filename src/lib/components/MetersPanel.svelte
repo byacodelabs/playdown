@@ -2,13 +2,51 @@
   import { untrack } from "svelte";
   import type { Side } from "../types";
   import { settings } from "../stores/settings.svelte";
-  import { meters } from "../stores/meters.svelte";
-  import { pct, gib, level } from "../meters/format";
+  import { meters, type AgentSession } from "../stores/meters.svelte";
+  import { pct, gib, level, tokens, age, resetAt } from "../meters/format";
 
   let { side }: { side: Side } = $props();
 
   // Readings run only while this panel is mounted.
   $effect(() => untrack(() => meters.acquireSys()));
+  $effect(() => untrack(() => meters.acquireAgents()));
+
+  /** Sessions grouped by folder, newest first. */
+  const folders = $derived.by(() => {
+    const map = new Map<string, AgentSession[]>();
+    for (const s of meters.agents) {
+      const list = map.get(s.cwd) ?? [];
+      list.push(s);
+      map.set(s.cwd, list);
+    }
+    const out = [...map.entries()].map(([cwd, list]) => ({
+      cwd,
+      list: list.sort((a, b) => (b.last_activity ?? 0) - (a.last_activity ?? 0)),
+    }));
+    return out.sort((a, b) => (b.list[0].last_activity ?? 0) - (a.list[0].last_activity ?? 0));
+  });
+
+  // Re-render ages without waiting for new data.
+  let now = $state(Date.now());
+  $effect(() => {
+    const t = setInterval(() => (now = Date.now()), 15_000);
+    return () => clearInterval(t);
+  });
+
+  /** A session with no write for 10 minutes is shown dimmed, with its age. */
+  const IDLE_SECS = 600;
+
+  function baseName(p: string): string {
+    return p.split(/[/\\]/).filter(Boolean).pop() ?? p;
+  }
+
+  function shortModel(m: string | null): string {
+    return m ? m.replace(/^claude-/, "") : "model n/a";
+  }
+
+  function limitName(kind: string): string {
+    return kind === "seven_day" ? "weekly" : kind === "five_hour" ? "5-hour" : kind.replace(/_/g, " ");
+  }
 
   const sys = $derived(meters.sys);
   const memShare = $derived(
@@ -50,5 +88,45 @@
     {#if sys?.cores}
       <div class="mt-note">{sys.cores} cores</div>
     {/if}
+
+    <div class="mt-section">Agents <span class="mt-sub">Claude Code</span></div>
+    {#if !meters.agentsAt}
+      <div class="mt-note">Reading…</div>
+    {:else if !folders.length}
+      <div class="mt-note">No Claude Code session in the last 6 hours for the open folder or local terminals.</div>
+    {/if}
+    {#each folders as f (f.cwd)}
+      <div class="mt-folder" title={f.cwd}>{baseName(f.cwd)}</div>
+      {#each f.list as s (s.session_id)}
+        {@const idle = s.last_activity != null && now / 1000 - s.last_activity > IDLE_SECS}
+        <div class="mt-agent" class:idle>
+          <div class="mt-row">
+            <span class="mt-label mt-model" title={s.model ?? ""}>{shortModel(s.model)}</span>
+            <span class="mt-val mt-age" title="Last activity">{age(s.last_activity, now)}</span>
+          </div>
+          <div class="mt-row">
+            <span class="mt-label">Context</span>
+            <span class="mt-val">{tokens(s.context_tokens)}</span>
+          </div>
+          <div class="mt-row">
+            <span class="mt-label">New in / out</span>
+            <span class="mt-val">{tokens(s.input + s.cache_write)} / {tokens(s.output)}</span>
+          </div>
+          <div class="mt-row">
+            <span class="mt-label">Cache read</span>
+            <span class="mt-val">{tokens(s.cache_read)}</span>
+          </div>
+          {#if s.cost_usd != null}
+            <div class="mt-row">
+              <span class="mt-label">Cost <span class="muted-inline">estimate</span></span>
+              <span class="mt-val">${s.cost_usd.toFixed(2)}</span>
+            </div>
+          {/if}
+          {#if s.limit}
+            <div class="mt-limit">{limitName(s.limit.kind)} limit reached, resets {resetAt(s.limit.resets_at)}</div>
+          {/if}
+        </div>
+      {/each}
+    {/each}
   </div>
 </aside>
