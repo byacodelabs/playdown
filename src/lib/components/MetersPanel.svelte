@@ -123,7 +123,7 @@
         {#if w}
           <div class="mt-row">
             <span class="mt-label">{name}</span>
-            <span class="mt-val">{pct(w.used_percentage / 100)}{#if w.resets_at} · {resetAt(w.resets_at)}{/if}</span>
+            <span class="mt-val">{pct(w.used_percentage / 100)}{w.resets_at ? ` · ${resetAt(w.resets_at)}` : ""}</span>
           </div>
           <div class="mt-bar">
             <span class="mt-fill {level(w.used_percentage / 100)}" style="width: {width(w.used_percentage / 100)}"></span>
