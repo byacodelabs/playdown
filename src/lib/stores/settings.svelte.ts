@@ -81,6 +81,12 @@ class Settings {
   metersChip = $state(false);
   /** Meters panel in the side slot (annotate wins, then meters, then outline). */
   metersOpen = $state(false);
+  /** Voice input (macOS): hold right Option to talk. Needs whisper-cli. */
+  voiceEnabled = $state(false);
+  /** File name of a whisper.cpp model in ~/.playdown/models. */
+  voiceModel = $state("");
+  /** "auto" or a language code; a fixed language skips detection. */
+  voiceLang = $state("auto");
   /** Remote access: bridge socket + supervised playdown-remote companion
    *  (phone terminal / Telegram). One switch — the bridge always comes up;
    *  the companion joins when its binary is installed. */
@@ -134,6 +140,12 @@ class Settings {
       if (typeof agentCommand === "string" && agentCommand.trim()) this.agentCommand = agentCommand;
       const metersChip = await store.get<boolean>("metersChip");
       if (typeof metersChip === "boolean") this.metersChip = metersChip;
+      const voiceEnabled = await store.get<boolean>("voiceEnabled");
+      if (typeof voiceEnabled === "boolean") this.voiceEnabled = voiceEnabled;
+      const voiceModel = await store.get<string>("voiceModel");
+      if (typeof voiceModel === "string") this.voiceModel = voiceModel;
+      const voiceLang = await store.get<string>("voiceLang");
+      if (typeof voiceLang === "string" && voiceLang) this.voiceLang = voiceLang;
       const metersOpen = await store.get<boolean>("metersOpen");
       if (typeof metersOpen === "boolean") this.metersOpen = metersOpen;
       const remoteArgs = await store.get<string>("remoteArgs");
@@ -273,6 +285,21 @@ class Settings {
   async setMetersOpen(v: boolean) {
     this.metersOpen = v;
     await this.persist("metersOpen", v);
+  }
+
+  async setVoice(v: { enabled?: boolean; model?: string; lang?: string }) {
+    if (v.enabled !== undefined) {
+      this.voiceEnabled = v.enabled;
+      await this.persist("voiceEnabled", v.enabled);
+    }
+    if (v.model !== undefined) {
+      this.voiceModel = v.model;
+      await this.persist("voiceModel", v.model);
+    }
+    if (v.lang !== undefined) {
+      this.voiceLang = v.lang;
+      await this.persist("voiceLang", v.lang);
+    }
   }
 
   toggleMeters() {

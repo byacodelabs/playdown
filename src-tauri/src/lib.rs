@@ -10,6 +10,7 @@ mod server_fs;
 mod servers;
 mod skills;
 mod terminal;
+mod voice;
 
 use serde::Serialize;
 use std::fs;
@@ -602,6 +603,8 @@ pub fn run() {
             agent_usage::agent_usage,
             meter_bridge::agent_meters,
             meter_bridge::meter_setup,
+            voice::voice_status,
+            voice::voice_transcribe,
             is_dir,
             read_file,
             write_file,

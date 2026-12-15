@@ -6,6 +6,7 @@
   import { terminal } from "../stores/terminal.svelte";
   import { servers, shortHost } from "../stores/servers.svelte";
   import { meters } from "../stores/meters.svelte";
+  import { voice } from "../stores/voice.svelte";
   import { pct, gib } from "../meters/format";
 
   // The chip polls only while it is switched on (and the window is visible).
@@ -62,6 +63,16 @@
   <div class="right">
     {#if tab}
       <span class="counts">{stats.words}w · {stats.chars}c · {stats.lines}L</span>
+    {/if}
+    {#if voice.state !== "idle"}
+      <span class="voice-pill {voice.state}" title="Voice input: release (or tap) right Option to finish, Esc to cancel">
+        {#if voice.state === "transcribing"}
+          Transcribing…
+        {:else}
+          <span class="voice-dot"></span>{Math.floor(voice.seconds)}s
+          <span class="voice-level"><span style="width: {Math.min(100, Math.round(voice.level * 600))}%"></span></span>
+        {/if}
+      </span>
     {/if}
     <span class="counts">{Math.round(settings.zoom * 100)}%</span>
     {#if settings.metersChip}

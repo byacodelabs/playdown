@@ -249,6 +249,13 @@
       <button class="btn-secondary" onclick={() => openInBrowser(path)}>Open in Browser</button>
     </div>
   {:else if src}
-    <iframe bind:this={frame} {src} title="HTML preview" sandbox={SANDBOX} referrerpolicy="no-referrer"></iframe>
+    <iframe
+      bind:this={frame}
+      {src}
+      title="HTML preview"
+      sandbox={SANDBOX}
+      allow="microphone 'none'; camera 'none'; display-capture 'none'"
+      referrerpolicy="no-referrer"
+    ></iframe>
   {/if}
 </div>

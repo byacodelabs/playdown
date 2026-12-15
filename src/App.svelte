@@ -28,6 +28,7 @@
   import { resolveDropTarget } from "./lib/fileActions";
   import { annotations } from "./lib/stores/annotations.svelte";
   import { settings } from "./lib/stores/settings.svelte";
+  import { voice } from "./lib/stores/voice.svelte";
   import { keymap, IS_MAC, type Action } from "./lib/stores/keymap.svelte";
   import { ui } from "./lib/stores/ui.svelte";
   import { copyText } from "./lib/tauri/clipboard";
@@ -42,6 +43,7 @@
   let skillsOpen = $state(false);
   let prsOpen = $state(false);
   let unlistenCli: (() => void) | undefined;
+  let uninstallVoice: (() => void) | undefined;
   let unlistenDrop: (() => void) | undefined;
   let unlistenFs: (() => void) | undefined;
   let unlistenFsModified: (() => void) | undefined;
@@ -67,6 +69,7 @@
 
   onMount(async () => {
     await settings.load();
+    uninstallVoice = voice.install();
     await annotations.load();
     void servers.loadRecent();
     keymap.hydrate(settings.keymap);
@@ -163,6 +166,7 @@
   });
 
   onDestroy(() => {
+    uninstallVoice?.();
     unlistenCli?.();
     unlistenDrop?.();
     unlistenFs?.();
@@ -258,6 +262,7 @@
       case "browseSkills": skillsOpen = true; break;
       case "browsePrs": prsOpen = true; break;
       case "toggleMeters": settings.toggleMeters(); break;
+      case "toggleVoice": voice.toggle(); break;
       case "closeTab": {
         const g = groups.activeGroup;
         if (g && g.activeIndex >= 0) groups.closeTab(g.id, g.activeIndex);

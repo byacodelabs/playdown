@@ -19,6 +19,48 @@
     snippet: string;
     settings_path: string;
   }
+  interface VoiceStatus {
+    cli: string | null;
+    models: string[];
+    models_dir: string;
+  }
+  let voiceInfo = $state<VoiceStatus | null>(null);
+  let voiceCopied = $state("");
+  const IS_MAC_UI = typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac");
+  const MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
+  const VOICE_CMDS = {
+    install: "brew install whisper.cpp",
+    model: `curl -L --create-dirs -o ~/.playdown/models/ggml-large-v3-turbo-q5_0.bin ${MODEL_URL}`,
+  };
+  const LANGS = [
+    ["auto", "Auto"],
+    ["id", "Indonesian"],
+    ["en", "English"],
+  ] as const;
+
+  async function loadVoice() {
+    try {
+      voiceInfo = await invoke<VoiceStatus>("voice_status");
+    } catch (e) {
+      console.error("voice_status failed:", e);
+    }
+  }
+
+  /** Turning on picks a model if none is set: the turbo one when present. */
+  function enableVoice() {
+    const models = voiceInfo?.models ?? [];
+    const model = models.includes(settings.voiceModel)
+      ? settings.voiceModel
+      : (models.find((m) => m.includes("large-v3-turbo")) ?? models[0] ?? "");
+    void settings.setVoice({ enabled: !!model, model });
+  }
+
+  function copyVoice(key: keyof typeof VOICE_CMDS) {
+    void copyText(VOICE_CMDS[key]);
+    voiceCopied = key;
+    setTimeout(() => (voiceCopied = ""), 1600);
+  }
+
   let bridge = $state<MeterSetup | null>(null);
   let bridgeOpen = $state(false);
   let bridgeError = $state("");
@@ -68,7 +110,10 @@
 
   // Show whether the status line bridge is set up when the tab opens.
   $effect(() => {
-    if (tab === "terminal") void loadBridge(false);
+    if (tab === "terminal") {
+      void loadBridge(false);
+      void loadVoice();
+    }
   });
 
   // Companions attached to the bridge (playdown-remote and friends), polled
@@ -311,6 +356,75 @@
         </div>
       {/if}
       <p class="muted small">Read only while shown, never stored, never sent anywhere.</p>
+    </section>
+
+    <section>
+      <h3>Voice input <span class="muted-inline">(beta)</span></h3>
+      {#if !IS_MAC_UI}
+        <p class="muted small">macOS only for now.</p>
+      {:else}
+        <div class="setting-row">
+          <span>Hold right Option to talk</span>
+          <div class="seg">
+            <button
+              class:on={settings.voiceEnabled}
+              disabled={!voiceInfo?.cli || !voiceInfo.models.length}
+              onclick={enableVoice}>On</button
+            >
+            <button class:on={!settings.voiceEnabled} onclick={() => settings.setVoice({ enabled: false })}>Off</button>
+          </div>
+        </div>
+        {#if voiceInfo}
+          <div class="setting-row">
+            <span>whisper-cli</span>
+            {#if voiceInfo.cli}
+              <code class="voice-path" title={voiceInfo.cli}>{voiceInfo.cli}</code>
+            {:else}
+              <button class="btn-secondary" onclick={() => copyVoice("install")}>
+                {voiceCopied === "install" ? "Copied" : "Copy install command"}
+              </button>
+            {/if}
+          </div>
+          {#if !voiceInfo.cli}<p class="muted small">Not found. Run <code>{VOICE_CMDS.install}</code> in a terminal.</p>{/if}
+          <div class="setting-row">
+            <span>Model</span>
+            {#if voiceInfo.models.length}
+              <select
+                class="setting-input"
+                value={settings.voiceModel}
+                onchange={(e) => settings.setVoice({ model: (e.currentTarget as HTMLSelectElement).value })}
+              >
+                {#if !voiceInfo.models.includes(settings.voiceModel)}<option value="">Choose…</option>{/if}
+                {#each voiceInfo.models as m (m)}<option value={m}>{m}</option>{/each}
+              </select>
+            {:else}
+              <button class="btn-secondary" onclick={() => copyVoice("model")}>
+                {voiceCopied === "model" ? "Copied" : "Copy download command"}
+              </button>
+            {/if}
+          </div>
+          {#if !voiceInfo.models.length}
+            <p class="muted small">No model in <code>{voiceInfo.models_dir}</code>. The command downloads the recommended one (574 MB).</p>
+          {/if}
+          <div class="setting-row">
+            <span>Language</span>
+            <div class="seg">
+              {#each LANGS as [code, name] (code)}
+                <button class:on={settings.voiceLang === code} onclick={() => settings.setVoice({ lang: code })}>{name}</button>
+              {/each}
+            </div>
+          </div>
+          <div class="setting-row">
+            <span class="muted-inline">Installed something? Check again.</span>
+            <button class="btn-secondary" onclick={loadVoice}>Refresh</button>
+          </div>
+        {/if}
+        <p class="muted small">
+          Or tap right Option to start and tap again to stop; Esc cancels. The text goes where the cursor was, or
+          into the terminal, and is never sent with Enter. Audio stays on this Mac: one whisper-cli run per clip,
+          nothing kept. A fixed language skips detection and is about twice as fast.
+        </p>
+      {/if}
     </section>
     {/if}
 

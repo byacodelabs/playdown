@@ -34,6 +34,7 @@ export type Action =
   | "browseSkills"
   | "browsePrs"
   | "toggleMeters"
+  | "toggleVoice"
   | "openSettings";
 
 export interface ActionDef {
@@ -75,6 +76,7 @@ export const ACTIONS: ActionDef[] = [
   { id: "browseSkills", label: "Browse skills, agents & commands" },
   { id: "browsePrs", label: "Pull requests (GitHub)" },
   { id: "toggleMeters", label: "Toggle meters panel (CPU, memory, agent tokens)" },
+  { id: "toggleVoice", label: "Start / stop voice input" },
   { id: "openSettings", label: "Open settings" },
 ];
 
@@ -114,6 +116,7 @@ const DEFAULTS: Record<Action, string> = {
   browseSkills: "",
   browsePrs: "",
   toggleMeters: "",
+  toggleVoice: "",
   openSettings: "Mod+,",
 };
 

@@ -2891,3 +2891,55 @@ kbd {
   user-select: text;
   -webkit-user-select: text;
 }
+
+/* Voice input */
+.voice-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-family: var(--mono);
+  font-size: 11px;
+  background: var(--bg-soft);
+  color: var(--text);
+}
+.voice-pill.recording,
+.voice-pill.starting {
+  color: var(--danger);
+}
+.voice-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+  animation: voice-blink 1s ease-in-out infinite;
+}
+@keyframes voice-blink {
+  50% {
+    opacity: 0.3;
+  }
+}
+.voice-level {
+  width: 28px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+.voice-level > span {
+  display: block;
+  height: 100%;
+  background: var(--danger);
+  transition: width 0.1s linear;
+}
+.voice-path {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+select.setting-input {
+  max-width: 260px;
+}
