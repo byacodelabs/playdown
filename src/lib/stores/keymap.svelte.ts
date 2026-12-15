@@ -33,6 +33,7 @@ export type Action =
   | "toggleAnnotate"
   | "browseSkills"
   | "browsePrs"
+  | "toggleMeters"
   | "openSettings";
 
 export interface ActionDef {
@@ -73,6 +74,7 @@ export const ACTIONS: ActionDef[] = [
   { id: "toggleAnnotate", label: "Toggle annotate mode" },
   { id: "browseSkills", label: "Browse skills, agents & commands" },
   { id: "browsePrs", label: "Pull requests (GitHub)" },
+  { id: "toggleMeters", label: "Toggle meters panel (CPU, memory, agent tokens)" },
   { id: "openSettings", label: "Open settings" },
 ];
 
@@ -111,6 +113,7 @@ const DEFAULTS: Record<Action, string> = {
   // editor. Set one in Settings, or use the command palette.
   browseSkills: "",
   browsePrs: "",
+  toggleMeters: "",
   openSettings: "Mod+,",
 };
 

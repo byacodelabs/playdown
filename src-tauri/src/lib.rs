@@ -1,6 +1,7 @@
 mod bridge;
 mod git;
 mod html_preview;
+mod meters;
 mod proc;
 mod remote;
 mod server_fs;
@@ -594,6 +595,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_dir_tree,
+            meters::sys_sample,
             is_dir,
             read_file,
             write_file,

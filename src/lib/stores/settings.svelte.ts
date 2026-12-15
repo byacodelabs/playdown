@@ -77,6 +77,10 @@ class Settings {
   shellIntegration = $state(true);
   /** Command run by "New agent terminal" (command palette). */
   agentCommand = $state("claude");
+  /** CPU and memory chip in the status bar. Off by default: it polls. */
+  metersChip = $state(false);
+  /** Meters panel in the side slot (annotate wins, then meters, then outline). */
+  metersOpen = $state(false);
   /** Remote access: bridge socket + supervised playdown-remote companion
    *  (phone terminal / Telegram). One switch — the bridge always comes up;
    *  the companion joins when its binary is installed. */
@@ -128,6 +132,10 @@ class Settings {
       if (typeof shellIntegration === "boolean") this.shellIntegration = shellIntegration;
       const agentCommand = await store.get<string>("agentCommand");
       if (typeof agentCommand === "string" && agentCommand.trim()) this.agentCommand = agentCommand;
+      const metersChip = await store.get<boolean>("metersChip");
+      if (typeof metersChip === "boolean") this.metersChip = metersChip;
+      const metersOpen = await store.get<boolean>("metersOpen");
+      if (typeof metersOpen === "boolean") this.metersOpen = metersOpen;
       const remoteArgs = await store.get<string>("remoteArgs");
       if (typeof remoteArgs === "string") this.remoteArgs = remoteArgs;
       // One flag since v0.14; migrate the two legacy toggles (bridge/phone).
@@ -255,6 +263,20 @@ class Settings {
   async setShellIntegration(v: boolean) {
     this.shellIntegration = v;
     await this.persist("shellIntegration", v);
+  }
+
+  async setMetersChip(v: boolean) {
+    this.metersChip = v;
+    await this.persist("metersChip", v);
+  }
+
+  async setMetersOpen(v: boolean) {
+    this.metersOpen = v;
+    await this.persist("metersOpen", v);
+  }
+
+  toggleMeters() {
+    void this.setMetersOpen(!this.metersOpen);
   }
 
   async setAgentCommand(cmd: string) {

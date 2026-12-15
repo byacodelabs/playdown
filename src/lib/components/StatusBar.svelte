@@ -1,9 +1,18 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { groups } from "../stores/groups.svelte";
   import { settings } from "../stores/settings.svelte";
   import { workspace } from "../stores/workspace.svelte";
   import { terminal } from "../stores/terminal.svelte";
   import { servers, shortHost } from "../stores/servers.svelte";
+  import { meters } from "../stores/meters.svelte";
+  import { pct, gib } from "../meters/format";
+
+  // The chip polls only while it is switched on (and the window is visible).
+  $effect(() => {
+    if (!settings.metersChip) return;
+    return untrack(() => meters.acquireSys());
+  });
 
   // Agent status summary — visible even when the terminal panel is hidden.
   const agentCounts = $derived.by(() => {
@@ -55,6 +64,15 @@
       <span class="counts">{stats.words}w · {stats.chars}c · {stats.lines}L</span>
     {/if}
     <span class="counts">{Math.round(settings.zoom * 100)}%</span>
+    {#if settings.metersChip}
+      <button
+        class="status-btn meter-chip {meters.sys?.pressure ?? ''}"
+        title="CPU and memory in use (click for the Meters panel)"
+        onclick={() => settings.toggleMeters()}
+      >
+        CPU {pct(meters.sys?.cpu_busy)} · RAM {gib(meters.sys?.mem_used)}/{gib(meters.sys?.mem_total)} GB
+      </button>
+    {/if}
     {#if agentCounts.working + agentCounts.blocked + agentCounts.done > 0}
       <button class="status-btn agent-chip" title="Agent status — click to open" onclick={openAgents}>
         {#if agentCounts.working > 0}

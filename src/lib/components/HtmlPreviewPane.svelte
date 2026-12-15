@@ -219,6 +219,7 @@
     "openSettings",
     "browseSkills",
     "browsePrs",
+    "toggleMeters",
   ]);
 
   function forwardKey(d: Record<string, unknown>) {

@@ -237,6 +237,25 @@
         />
       </div>
     </section>
+
+    <section>
+      <h3>Meters</h3>
+      <div class="setting-row">
+        <span>CPU and memory in the status bar</span>
+        <div class="seg">
+          <button class:on={settings.metersChip} onclick={() => settings.setMetersChip(true)}>On</button>
+          <button class:on={!settings.metersChip} onclick={() => settings.setMetersChip(false)}>Off</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <span>Meters panel <span class="muted-inline">(CPU, memory, agent tokens)</span></span>
+        <div class="seg">
+          <button class:on={settings.metersOpen} onclick={() => settings.setMetersOpen(true)}>On</button>
+          <button class:on={!settings.metersOpen} onclick={() => settings.setMetersOpen(false)}>Off</button>
+        </div>
+      </div>
+      <p class="muted small">Read only while shown, never stored, never sent anywhere.</p>
+    </section>
     {/if}
 
     {#if tab === "remote"}

@@ -19,6 +19,7 @@
   import PrPicker from "./lib/components/PrPicker.svelte";
   import { servers } from "./lib/stores/servers.svelte";
   import AnnotationPanel from "./lib/components/AnnotationPanel.svelte";
+  import MetersPanel from "./lib/components/MetersPanel.svelte";
   import logoUrl from "./lib/assets/logo.png";
   import { workspace } from "./lib/stores/workspace.svelte";
   import { groups } from "./lib/stores/groups.svelte";
@@ -256,6 +257,7 @@
       case "openSettings": settingsOpen = true; break;
       case "browseSkills": skillsOpen = true; break;
       case "browsePrs": prsOpen = true; break;
+      case "toggleMeters": settings.toggleMeters(); break;
       case "closeTab": {
         const g = groups.activeGroup;
         if (g && g.activeIndex >= 0) groups.closeTab(g.id, g.activeIndex);
@@ -360,6 +362,8 @@
 {#snippet sidePanel(side: "left" | "right")}
   {#if annotations.enabled}
     <AnnotationPanel {side} />
+  {:else if settings.metersOpen}
+    <MetersPanel {side} />
   {:else if settings.outlineVisible}
     <Outline {side} />
   {/if}

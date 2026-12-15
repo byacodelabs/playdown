@@ -2759,3 +2759,84 @@ kbd {
   background: var(--accent);
   transition: width 0.15s linear;
 }
+
+/* Meters panel and status bar chip */
+.meter-chip {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.meter-chip.warn {
+  color: #d29922;
+}
+.meter-chip.critical {
+  color: var(--danger);
+}
+.meters-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 12px 12px;
+  font-size: 12px;
+}
+.mt-section {
+  margin: 10px 0 6px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+}
+.mt-section:first-child {
+  margin-top: 0;
+}
+.mt-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 6px;
+}
+.mt-label {
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mt-val {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+  white-space: nowrap;
+}
+.mt-bar {
+  height: 4px;
+  margin-top: 4px;
+  border-radius: 2px;
+  background: var(--bg-soft);
+  overflow: hidden;
+}
+.mt-bar.unknown {
+  background: repeating-linear-gradient(90deg, var(--bg-soft) 0 4px, transparent 4px 8px);
+}
+.mt-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.4s ease;
+}
+.mt-fill.warn {
+  background: #d29922;
+}
+.mt-fill.high {
+  background: var(--danger);
+}
+.mt-pressure.warn {
+  color: #d29922;
+}
+.mt-pressure.critical {
+  color: var(--danger);
+}
+.mt-note {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
