@@ -7,7 +7,9 @@
 
 A lightweight **workbench for agentic workflows**: the markdown your agents read and write, and the terminals they run in — side by side. Works with **any coding agent**, because Playdown remotes the terminal, not the harness.
 
-![Playdown demo — annotate a PRD, send the review to a coding agent in the built-in terminal, watch it work](assets/demo.gif)
+[![Playdown: a spec in preview with review notes, and a coding agent applying them in the built-in terminal](assets/screenshot.jpg)](https://playdown-app.pages.dev/#tour)
+
+<p align="center"><a href="https://playdown-app.pages.dev/#tour">Watch the 30-second tour</a> (meters, multi-select, phone takeover, keep awake and more)</p>
 
 ## What is this?
 
