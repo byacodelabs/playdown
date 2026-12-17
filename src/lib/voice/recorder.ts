@@ -15,19 +15,31 @@ export class Recorder {
   private chunks: Float32Array[] = [];
   private length = 0;
   private onFlushed: (() => void) | null = null;
+  /** Set by close(): a start() still waiting on the system gives back what
+   *  it gets instead of keeping the microphone open. */
+  private closed = false;
   onLevel: ((level: number) => void) | null = null;
 
   async start(): Promise<void> {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("no-mic-api");
-    this.stream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
+    if (this.closed) {
+      stream.getTracks().forEach((t) => t.stop());
+      throw new Error("closed");
+    }
+    this.stream = stream;
     this.ctx = new AudioContext();
     const url = URL.createObjectURL(new Blob([workletSource], { type: "text/javascript" }));
     try {
       await this.ctx.audioWorklet.addModule(url);
     } finally {
       URL.revokeObjectURL(url);
+    }
+    if (this.closed) {
+      this.release();
+      throw new Error("closed");
     }
     this.src = this.ctx.createMediaStreamSource(this.stream);
     this.node = new AudioWorkletNode(this.ctx, "pd-capture");
@@ -79,6 +91,11 @@ export class Recorder {
   }
 
   close() {
+    this.closed = true;
+    this.release();
+  }
+
+  private release() {
     this.stream?.getTracks().forEach((t) => t.stop());
     try {
       this.src?.disconnect();

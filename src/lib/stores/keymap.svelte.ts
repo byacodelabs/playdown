@@ -76,7 +76,7 @@ export const ACTIONS: ActionDef[] = [
   { id: "browseSkills", label: "Browse skills, agents & commands" },
   { id: "browsePrs", label: "Pull requests (GitHub)" },
   { id: "toggleMeters", label: "Toggle meters panel (CPU, memory, agent tokens)" },
-  { id: "toggleVoice", label: "Start / stop voice input" },
+  { id: "toggleVoice", label: "Voice input (hold to talk, or tap to start / stop)" },
   { id: "openSettings", label: "Open settings" },
 ];
 

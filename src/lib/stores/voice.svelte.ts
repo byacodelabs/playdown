@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { settings } from "./settings.svelte";
 import { terminal } from "./terminal.svelte";
 import { ui } from "./ui.svelte";
-import { IS_MAC } from "./keymap.svelte";
+import { IS_MAC, keymap } from "./keymap.svelte";
 import { Recorder } from "../voice/recorder";
 import { resample, peakLevel, encodeWav, SPEECH_LEVEL, TARGET_RATE } from "../voice/wav";
 
@@ -10,10 +10,17 @@ export type VoiceState = "idle" | "starting" | "recording" | "transcribing";
 
 /** Released faster than this = a tap: keep recording until the next tap. */
 const TAP_MS = 250;
+/** Right Option must be held this long, alone, before the microphone opens:
+ *  Option + a key (a special character or a shortcut) never starts a clip. */
+const HOLD_DELAY = 150;
 /** Hold-to-talk clips shorter than this are a slip of the finger. */
 const MIN_SECS = 0.4;
 const MAX_SECS = 120;
+/** How long the system may take to open the microphone (the first time it
+ *  also asks for permission) before the attempt is dropped. */
+const START_TIMEOUT = 15_000;
 const KEY = "AltRight";
+const MODIFIERS = ["Alt", "Shift", "Control", "Meta"];
 
 /** Where the text goes: the text field that had focus when recording
  *  started, or else the active terminal. */
@@ -45,8 +52,9 @@ function micError(e: unknown): string {
   return `Microphone failed: ${String(e)}`;
 }
 
-/** Voice input: hold right Option to talk (or tap it to start and tap again
- *  to stop); the text is pasted where the cursor was, never sent with Enter. */
+/** Voice input: hold right Option (or the custom shortcut) to talk, or tap it
+ *  to start and tap again to stop; the text is pasted where the cursor was,
+ *  never sent with Enter. */
 class Voice {
   state = $state<VoiceState>("idle");
   level = $state(0);
@@ -55,10 +63,12 @@ class Voice {
   private rec: Recorder | null = null;
   private mode: "hold" | "tap" = "hold";
   private target: Target = null;
-  private keyHeld = false;
+  /** Physical key whose release ends a hold-to-talk clip ("" = none). */
+  private holdCode = "";
   private downAt = 0;
-  private otherKey = false;
-  private swallowUp = false;
+  /** Key whose next keyup belongs to a press already handled. */
+  private swallowUp = "";
+  private pending: ReturnType<typeof setTimeout> | undefined;
   private stopWanted = false;
   private ticker: ReturnType<typeof setInterval> | undefined;
 
@@ -66,12 +76,19 @@ class Voice {
     return IS_MAC && settings.voiceEnabled && !!settings.voiceModel;
   }
 
-  /** Window-level listeners, capture phase, so the key works from the editor,
+  private get active(): boolean {
+    return this.state === "starting" || this.state === "recording";
+  }
+
+  /** Window-level listeners, capture phase, so the keys work from the editor,
    *  the terminal and form fields alike. Returns the remover. */
   install(): () => void {
     const down = (e: KeyboardEvent) => this.onKeyDown(e);
     const up = (e: KeyboardEvent) => this.onKeyUp(e);
-    const blur = () => this.cancel();
+    const blur = () => {
+      this.clearPending();
+      this.cancel();
+    };
     window.addEventListener("keydown", down, true);
     window.addEventListener("keyup", up, true);
     window.addEventListener("blur", blur);
@@ -79,65 +96,108 @@ class Voice {
       window.removeEventListener("keydown", down, true);
       window.removeEventListener("keyup", up, true);
       window.removeEventListener("blur", blur);
-      this.cancel();
+      blur();
     };
   }
 
-  /** Command palette / shortcut: start (as a tap) or stop. */
+  /** Command palette: start (as a tap) or stop. */
   toggle() {
     if (!this.enabled) {
       ui.flash("Voice input is off: Settings > Terminal > Voice input");
       return;
     }
-    if (this.state === "idle") {
-      this.mode = "tap";
-      void this.begin();
-    } else if (this.state === "starting" || this.state === "recording") {
+    if (this.state === "idle") this.startClip("tap", "");
+    else if (this.active) void this.finish();
+  }
+
+  private startClip(mode: "hold" | "tap", code: string) {
+    this.mode = mode;
+    this.holdCode = mode === "hold" ? code : "";
+    void this.begin();
+  }
+
+  private clearPending() {
+    clearTimeout(this.pending);
+    this.pending = undefined;
+  }
+
+  /** A press of the voice shortcut (right Option or the custom one). */
+  private press(code: string) {
+    if (this.state === "transcribing") return;
+    if (this.active) {
+      if (this.mode === "hold" && this.holdCode === KEY && code !== KEY) {
+        // Right Option was already held when the custom shortcut came: the
+        // shortcut's keys now own the clip.
+        this.holdCode = code;
+        return;
+      }
+      // Second press ends a tap clip.
+      this.swallowUp = code;
       void this.finish();
+      return;
     }
+    this.downAt = performance.now();
+    this.startClip("hold", code);
   }
 
   private onKeyDown(e: KeyboardEvent) {
     if (!this.enabled) return;
+    // Custom shortcut (Settings > Shortcuts): hold to talk or tap, like right
+    // Option. Handled here so neither the terminal nor the app sees it.
+    if (!e.repeat && keymap.match(e) === "toggleVoice") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      this.clearPending();
+      // Right Option, still held, already ended a clip: this key is part of
+      // the same press, not a new one.
+      if (this.swallowUp !== KEY) this.press(e.code);
+      return;
+    }
     if (e.code === KEY) {
       if (e.repeat) return;
-      this.keyHeld = true;
-      if (this.mode === "tap" && (this.state === "starting" || this.state === "recording")) {
-        // Second tap ends a tap-started clip.
-        this.swallowUp = true;
-        void this.finish();
+      if (this.active || this.state === "transcribing") {
+        this.press(KEY);
         return;
       }
-      if (this.state !== "idle") return;
       this.downAt = performance.now();
-      this.otherKey = false;
-      this.swallowUp = false;
-      this.mode = "hold";
-      void this.begin();
+      this.pending = setTimeout(() => {
+        this.pending = undefined;
+        this.startClip("hold", KEY);
+      }, HOLD_DELAY);
       return;
     }
-    if (this.keyHeld && this.state !== "transcribing") {
-      // Option + a key types a special character: that is not dictation.
-      this.otherKey = true;
-      this.cancel();
+    if (this.pending) {
+      // Option was a modifier for this key.
+      this.clearPending();
       return;
     }
-    if (e.key === "Escape" && (this.state === "starting" || this.state === "recording")) {
-      e.preventDefault();
-      e.stopPropagation();
+    if (!this.active) return;
+    if (e.key === "Escape" || (this.mode === "hold" && !MODIFIERS.includes(e.key))) {
+      // Esc cancels; typing during a hold means the keys were for something else.
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+      }
       this.cancel();
     }
   }
 
   private onKeyUp(e: KeyboardEvent) {
-    if (e.code !== KEY || !this.keyHeld) return;
-    this.keyHeld = false;
-    if (this.swallowUp) {
-      this.swallowUp = false;
+    if (e.code === KEY && this.pending) {
+      // Released before the microphone opened: a tap.
+      this.clearPending();
+      this.startClip("tap", "");
       return;
     }
-    if (this.otherKey || this.mode !== "hold") return;
-    if (this.state !== "starting" && this.state !== "recording") return;
+    if (this.swallowUp && e.code === this.swallowUp) {
+      this.swallowUp = "";
+      return;
+    }
+    if (!this.holdCode || this.mode !== "hold" || !this.active) return;
+    // The clip's key, or for a custom shortcut any of its keys (the modifier
+    // may be let go first).
+    if (e.code !== this.holdCode && !(this.holdCode !== KEY && MODIFIERS.includes(e.key))) return;
+    this.holdCode = "";
     if (performance.now() - this.downAt < TAP_MS) {
       this.mode = "tap";
       return;
@@ -154,16 +214,25 @@ class Voice {
     const rec = new Recorder();
     this.rec = rec;
     rec.onLevel = (v) => (this.level = v);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await rec.start();
+      await Promise.race([
+        rec.start(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error("timeout")), START_TIMEOUT);
+        }),
+      ]);
     } catch (e) {
       rec.close();
       if (this.rec === rec) {
         this.rec = null;
         this.state = "idle";
-        ui.flash(micError(e));
+        this.holdCode = "";
+        ui.flash((e as Error)?.message === "timeout" ? "The microphone did not start: try again" : micError(e));
       }
       return;
+    } finally {
+      clearTimeout(timer);
     }
     if (this.rec !== rec) {
       // Cancelled while the microphone was opening.
@@ -180,7 +249,8 @@ class Voice {
 
   /** Stop recording and drop the clip. */
   cancel() {
-    if (this.state !== "starting" && this.state !== "recording") return;
+    if (!this.active) return;
+    this.holdCode = "";
     clearInterval(this.ticker);
     this.rec?.close();
     this.rec = null;
@@ -194,6 +264,7 @@ class Voice {
       return;
     }
     if (this.state !== "recording" || !this.rec) return;
+    this.holdCode = "";
     const rec = this.rec;
     this.rec = null;
     clearInterval(this.ticker);

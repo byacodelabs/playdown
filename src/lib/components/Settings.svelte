@@ -420,7 +420,8 @@
           </div>
         {/if}
         <p class="muted small">
-          Or tap right Option to start and tap again to stop; Esc cancels. The text goes where the cursor was, or
+          Or tap right Option to start and tap again to stop; Esc cancels. A shortcut set under Shortcuts >
+          Voice input works the same way. The text goes where the cursor was, or
           into the terminal, and is never sent with Enter. Audio stays on this Mac: one whisper-cli run per clip,
           nothing kept. A fixed language skips detection and is about twice as fast.
         </p>
