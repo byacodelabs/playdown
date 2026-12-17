@@ -1,12 +1,8 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import type { Side } from "../types";
-  import { settings } from "../stores/settings.svelte";
   import { terminal } from "../stores/terminal.svelte";
   import { meters, type AgentSession, type TermMeter } from "../stores/meters.svelte";
   import { pct, gib, level, tokens, age, resetAt } from "../meters/format";
-
-  let { side }: { side: Side } = $props();
 
   // Readings run only while this panel is mounted.
   $effect(() => untrack(() => meters.acquireSys()));
@@ -82,12 +78,7 @@
   }
 </script>
 
-<aside class="outline meters-panel panel-{side}">
-  <div class="panel-header">
-    <span class="panel-title">Meters</span>
-    <button class="icon-btn" title="Hide meters" onclick={() => settings.setMetersOpen(false)}>×</button>
-  </div>
-  <div class="meters-body">
+<div class="meters-body">
     <div class="mt-section">Computer</div>
     <div class="mt-row">
       <span class="mt-label">CPU</span>
@@ -196,4 +187,3 @@
       <div class="mt-note">Context % and plan limits need the status line bridge: Settings, Terminal, Meters.</div>
     {/if}
   </div>
-</aside>

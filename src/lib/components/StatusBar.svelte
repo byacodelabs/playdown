@@ -98,8 +98,6 @@
 
 <div class="statusbar">
   <div class="left">
-    <button class="status-btn" title="Toggle sidebar (⌘B)" onclick={() => settings.toggleSidebar()}>▤</button>
-    <button class="status-btn" title="Toggle outline (⌘⇧O)" onclick={() => settings.toggleOutline()}>☰</button>
     {#if tab}
       <span class="file" title={tab.path}>{relPath}</span>
       {#if groups.isDirtyPath(tab.path)}<span class="dot" title="Unsaved">●</span>{/if}
@@ -125,7 +123,7 @@
       <button
         class="status-btn meter-chip {meters.sys?.pressure ?? ''}"
         title="CPU and memory in use (click for the Meters panel)"
-        onclick={() => settings.toggleMeters()}
+        onclick={() => settings.showSideView("meters")}
       >
         CPU {pct(meters.sys?.cpu_busy)} · RAM {gib(meters.sys?.mem_used)}/{gib(meters.sys?.mem_total)} GB
       </button>

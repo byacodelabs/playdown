@@ -2987,3 +2987,199 @@ select.setting-input {
   border-radius: 10px;
   padding: 0 8px;
 }
+
+/* Sidebar: a tab rail on the outer edge plus stacked, foldable views. */
+.side-shell {
+  flex-direction: row;
+}
+.side-shell.panel-right {
+  flex-direction: row-reverse;
+}
+.side-shell.collapsed {
+  border-right: none;
+  border-left: none;
+}
+.side-shell.collapsed.panel-left {
+  border-right: 1px solid var(--border);
+}
+.side-shell.collapsed.panel-right {
+  border-left: 1px solid var(--border);
+}
+.side-rail {
+  width: 38px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 0;
+  background: var(--bg);
+}
+.side-shell:not(.collapsed).panel-left .side-rail {
+  border-right: 1px solid var(--border);
+}
+.side-shell:not(.collapsed).panel-right .side-rail {
+  border-left: 1px solid var(--border);
+}
+.rail-btn {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  color: var(--text-faint);
+  cursor: pointer;
+}
+.rail-btn:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.rail-btn.on {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.side-shell.panel-left .rail-btn.on::before,
+.side-shell.panel-right .rail-btn.on::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.side-shell.panel-left .rail-btn.on::before {
+  left: -4px;
+}
+.side-shell.panel-right .rail-btn.on::before {
+  right: -4px;
+}
+.side-stack {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.side-sec {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-bottom: 1px solid var(--border);
+}
+.side-sec:last-child {
+  border-bottom: none;
+}
+/* Lists take the room left; panels with a natural height keep it. */
+.side-sec.sec-files:not(.folded) {
+  flex: 2 1 0;
+  min-height: 140px;
+}
+.side-sec.sec-outline:not(.folded) {
+  flex: 1 1 0;
+  min-height: 90px;
+}
+.side-sec.sec-servers:not(.folded),
+.side-sec.sec-meters:not(.folded) {
+  flex: 0 1 auto;
+  min-height: 90px;
+  max-height: 45%;
+}
+.side-sec-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 8px 0 4px;
+  flex-shrink: 0;
+}
+.side-sec-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 4px;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-align: left;
+}
+.side-sec-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.side-chev {
+  flex-shrink: 0;
+  transform: rotate(90deg);
+  transition: transform 0.12s ease;
+  color: var(--text-faint);
+}
+.side-sec.folded .side-chev {
+  transform: none;
+}
+.side-sec-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.side-sec-body > .tree,
+.side-sec-body > .outline-list {
+  flex: 1;
+}
+/* Servers inline */
+.srv-panel {
+  width: auto;
+}
+.srv-panel-body {
+  padding: 2px 12px 12px;
+}
+.srv-panel .srv-field {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  margin-top: 8px;
+}
+.srv-panel .srv-field > span {
+  width: auto;
+  font-size: 11px;
+}
+.srv-panel .srv-current {
+  flex-wrap: wrap;
+}
+.srv-panel h3.srv-head {
+  margin: 14px 0 6px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+}
+.srv-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 10px;
+}
+.srv-panel .srv-check {
+  margin: 10px 0 0;
+  font-size: 12px;
+}
+/* Section actions appear on hover, so the title keeps its room. */
+.side-sec-head .sidebar-actions {
+  display: none;
+}
+.side-sec:hover .side-sec-head .sidebar-actions,
+.side-sec-head:focus-within .sidebar-actions {
+  display: flex;
+}

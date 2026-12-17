@@ -1,10 +1,9 @@
 <script lang="ts">
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import Sidebar from "./lib/components/Sidebar.svelte";
-  import Outline from "./lib/components/Outline.svelte";
   import Layout from "./lib/components/Layout.svelte";
   import StatusBar from "./lib/components/StatusBar.svelte";
   import QuickOpen from "./lib/components/QuickOpen.svelte";
@@ -14,12 +13,10 @@
   import ContextMenu from "./lib/components/ContextMenu.svelte";
   import PromptModal from "./lib/components/PromptModal.svelte";
   import TerminalPanel from "./lib/components/TerminalPanel.svelte";
-  import ServerPicker from "./lib/components/ServerPicker.svelte";
   import SkillsPicker from "./lib/components/SkillsPicker.svelte";
   import PrPicker from "./lib/components/PrPicker.svelte";
   import { servers } from "./lib/stores/servers.svelte";
   import AnnotationPanel from "./lib/components/AnnotationPanel.svelte";
-  import MetersPanel from "./lib/components/MetersPanel.svelte";
   import logoUrl from "./lib/assets/logo.png";
   import { workspace } from "./lib/stores/workspace.svelte";
   import { groups } from "./lib/stores/groups.svelte";
@@ -164,6 +161,12 @@
     unlistenFsModified = await listen<string[]>("fs-modified", (e) => reloadOpen(e.payload));
 
     window.addEventListener("wheel", onWheel, { passive: false });
+  });
+
+  // "Connect to server" (palette, status bar) opens the Servers view in the
+  // sidebar; the panel then takes the focus and clears the request.
+  $effect(() => {
+    if (servers.pickerOpen) untrack(() => settings.showSideView("servers"));
   });
 
   onDestroy(() => {
@@ -343,9 +346,6 @@
 {#if settingsOpen}
   <Settings onClose={() => (settingsOpen = false)} />
 {/if}
-{#if servers.pickerOpen}
-  <ServerPicker />
-{/if}
 {#if skillsOpen}
   <SkillsPicker onClose={() => (skillsOpen = false)} />
 {/if}
@@ -369,10 +369,6 @@
 {#snippet sidePanel(side: "left" | "right")}
   {#if annotations.enabled}
     <AnnotationPanel {side} />
-  {:else if settings.metersOpen}
-    <MetersPanel {side} />
-  {:else if settings.outlineVisible}
-    <Outline {side} />
   {/if}
 {/snippet}
 
@@ -432,13 +428,13 @@
 
   <div class="app">
     {#if settings.sidebarSide === "left"}
-      {#if settings.sidebarVisible}<Sidebar side="left" />{/if}
+      <Sidebar side="left" />
       {@render mainArea()}
       {@render sidePanel("right")}
     {:else}
       {@render sidePanel("left")}
       {@render mainArea()}
-      {#if settings.sidebarVisible}<Sidebar side="right" />{/if}
+      <Sidebar side="right" />
     {/if}
   </div>
 </div>

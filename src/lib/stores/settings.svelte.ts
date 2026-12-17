@@ -48,6 +48,10 @@ export function themeForTime(now = new Date()): Theme {
 }
 
 /** Persisted preferences: theme, layout, zoom, keymap, and editor session. */
+/** What the sidebar can stack, top to bottom. */
+export const SIDE_VIEWS = ["files", "servers", "meters", "outline"] as const;
+export type SideView = (typeof SIDE_VIEWS)[number];
+
 class Settings {
   theme = $state<Theme>("dark");
   /** Follow the clock instead of a fixed choice (see themeForTime). */
@@ -56,7 +60,10 @@ class Settings {
   session = $state<SessionState | null>(null);
   sidebarSide = $state<Side>("left");
   sidebarVisible = $state(true);
-  outlineVisible = $state(false);
+  /** Views stacked in the sidebar, in SIDE_VIEWS order. */
+  sideViews = $state<SideView[]>(["files"]);
+  /** Stacked views folded down to their header. */
+  sideFolded = $state<SideView[]>([]);
   zoom = $state(1);
   keymap = $state<Record<string, string>>({});
   titlebarColor = $state<TitlebarColor>("orange");
@@ -80,7 +87,6 @@ class Settings {
   /** CPU and memory chip in the status bar. Off by default: it polls. */
   metersChip = $state(false);
   /** Meters panel in the side slot (annotate wins, then meters, then outline). */
-  metersOpen = $state(false);
   /** Voice input (macOS): hold right Option to talk. Needs whisper-cli. */
   voiceEnabled = $state(false);
   /** File name of a whisper.cpp model in ~/.playdown/models. */
@@ -119,6 +125,8 @@ class Settings {
       const sidebarSide = await store.get<Side>("sidebarSide");
       const sidebarVisible = await store.get<boolean>("sidebarVisible");
       const outlineVisible = await store.get<boolean>("outlineVisible");
+      const sideViews = await store.get<string[]>("sideViews");
+      const sideFolded = await store.get<string[]>("sideFolded");
       const zoom = await store.get<number>("zoom");
       const keymap = await store.get<Record<string, string>>("keymap");
       const titlebarColor = await store.get<TitlebarColor>(storeKey("titlebarColor"));
@@ -146,8 +154,6 @@ class Settings {
       if (typeof voiceModel === "string") this.voiceModel = voiceModel;
       const voiceLang = await store.get<string>("voiceLang");
       if (typeof voiceLang === "string" && voiceLang) this.voiceLang = voiceLang;
-      const metersOpen = await store.get<boolean>("metersOpen");
-      if (typeof metersOpen === "boolean") this.metersOpen = metersOpen;
       const remoteArgs = await store.get<string>("remoteArgs");
       if (typeof remoteArgs === "string") this.remoteArgs = remoteArgs;
       // One flag since v0.14; migrate the two legacy toggles (bridge/phone).
@@ -186,7 +192,16 @@ class Settings {
       if (session) this.session = session;
       if (sidebarSide) this.sidebarSide = sidebarSide;
       if (typeof sidebarVisible === "boolean") this.sidebarVisible = sidebarVisible;
-      if (typeof outlineVisible === "boolean") this.outlineVisible = outlineVisible;
+      if (Array.isArray(sideViews)) {
+        this.sideViews = SIDE_VIEWS.filter((v) => sideViews.includes(v));
+      } else {
+        // Before the stacked sidebar, Outline and Meters were their own panels.
+        const metersOpen = await store.get<boolean>("metersOpen");
+        this.sideViews = SIDE_VIEWS.filter(
+          (v) => v === "files" || (v === "outline" && outlineVisible === true) || (v === "meters" && metersOpen === true),
+        );
+      }
+      if (Array.isArray(sideFolded)) this.sideFolded = SIDE_VIEWS.filter((v) => sideFolded.includes(v));
       if (typeof zoom === "number") this.zoom = zoom;
       if (keymap) this.keymap = keymap;
     } catch (e) {
@@ -282,10 +297,6 @@ class Settings {
     await this.persist("metersChip", v);
   }
 
-  async setMetersOpen(v: boolean) {
-    this.metersOpen = v;
-    await this.persist("metersOpen", v);
-  }
 
   async setVoice(v: { enabled?: boolean; model?: string; lang?: string }) {
     if (v.enabled !== undefined) {
@@ -302,8 +313,36 @@ class Settings {
     }
   }
 
+  private async saveSide() {
+    await this.persist("sideViews", $state.snapshot(this.sideViews));
+    await this.persist("sideFolded", $state.snapshot(this.sideFolded));
+  }
+
+  /** Show a view in the sidebar: opens the sidebar and unfolds the view. */
+  showSideView(v: SideView) {
+    if (!this.sideViews.includes(v)) this.sideViews = SIDE_VIEWS.filter((x) => x === v || this.sideViews.includes(x));
+    this.sideFolded = this.sideFolded.filter((x) => x !== v);
+    if (!this.sidebarVisible) void this.setSidebarVisible(true);
+    void this.saveSide();
+  }
+
+  /** A sidebar tab: show the view, or take it off the stack. Taking off the
+   *  last one collapses the sidebar to its tab rail. */
+  toggleSideView(v: SideView) {
+    if (!this.sidebarVisible || !this.sideViews.includes(v)) return this.showSideView(v);
+    const rest = this.sideViews.filter((x) => x !== v);
+    if (rest.length) this.sideViews = rest;
+    else void this.setSidebarVisible(false);
+    void this.saveSide();
+  }
+
+  toggleSideFold(v: SideView) {
+    this.sideFolded = this.sideFolded.includes(v) ? this.sideFolded.filter((x) => x !== v) : [...this.sideFolded, v];
+    void this.saveSide();
+  }
+
   toggleMeters() {
-    void this.setMetersOpen(!this.metersOpen);
+    this.toggleSideView("meters");
   }
 
   async setAgentCommand(cmd: string) {
@@ -440,13 +479,8 @@ class Settings {
     void this.setSidebarVisible(!this.sidebarVisible);
   }
 
-  async setOutlineVisible(v: boolean) {
-    this.outlineVisible = v;
-    await this.persist("outlineVisible", v);
-  }
-
   toggleOutline() {
-    void this.setOutlineVisible(!this.outlineVisible);
+    this.toggleSideView("outline");
   }
 
   async setZoom(zoom: number) {

@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { servers, shortHost, type Peer } from "../stores/servers.svelte";
   import { terminal } from "../stores/terminal.svelte";
@@ -9,6 +8,7 @@
   let cwd = $state(servers.cwd);
   let peers = $state<Peer[]>([]);
   let peerNote = $state<string | null>(null);
+  let peersAsked = false;
   let hostEl = $state<HTMLInputElement>();
 
   // Between "Connect" and the answer (a login can wait on the browser).
@@ -21,47 +21,51 @@
     installing: "Installing the server helper in ~/.playdown on the server...",
   };
 
-  onMount(async () => {
-    hostEl?.focus();
-    hostEl?.select();
+  // "Connect to server" (palette, status bar) lands here: take the focus.
+  $effect(() => {
+    if (!servers.pickerOpen || !hostEl) return;
+    servers.pickerOpen = false;
+    hostEl.focus();
+    hostEl.select();
+    void loadPeers();
+  });
+
+  // The tailnet is asked when the panel is first used, not at every launch
+  // (the panel can stay shown in the sidebar).
+  async function loadPeers() {
+    if (peersAsked) return;
+    peersAsked = true;
     try {
       peers = await servers.peers();
       if (!peers.length) peerNote = "No other machines on your tailnet.";
     } catch (e) {
       peerNote = String(e);
     }
-  });
+  }
 
   function connect() {
     if (host.trim() && !busy) void servers.connect(host, cwd);
-  }
-
-  function close() {
-    if (busy) servers.cancel();
-    servers.pickerOpen = false;
   }
 
   function onKey(e: KeyboardEvent) {
     if (e.key === "Enter") {
       e.preventDefault();
       connect();
-    } else if (e.key === "Escape") {
+    } else if (e.key === "Escape" && busy) {
       e.preventDefault();
-      close();
+      servers.cancel();
     }
   }
 
   function newTerminal() {
     if (!settings.terminalOpen) void settings.setTerminalOpen(true);
     terminal.create();
-    servers.pickerOpen = false;
   }
 </script>
 
-<div class="modal-backdrop" role="presentation" onclick={close}></div>
-<div class="modal server-modal" role="dialog" aria-modal="true">
-  <div class="modal-header"><h2>Connect to server</h2></div>
-  <div class="modal-body">
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="server-modal srv-panel" onfocusin={loadPeers} onpointerenter={loadPeers}>
+  <div class="srv-panel-body">
     {#if servers.info && servers.host}
       <div class="srv-current">
         <span class="srv-dot {servers.phase}"></span>
@@ -119,6 +123,10 @@
       />
       <span>Show this folder in the explorer</span>
     </label>
+    <div class="srv-actions">
+      {#if busy}<button class="btn-secondary" onclick={() => servers.cancel()}>Cancel</button>{/if}
+      <button class="btn-primary" onclick={connect} disabled={busy || !host.trim()}>Connect</button>
+    </div>
 
     {#if busy}
       <div class="srv-progress">
@@ -178,9 +186,5 @@
       Files you drop on a server folder in the explorer are uploaded there. Linux servers, with SSH
       key or Tailscale SSH login.
     </p>
-    <div class="prompt-actions">
-      <button class="btn-secondary" onclick={close}>{busy ? "Cancel" : "Close"}</button>
-      <button class="btn-primary" onclick={connect} disabled={busy || !host.trim()}>Connect</button>
-    </div>
   </div>
 </div>

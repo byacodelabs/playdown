@@ -328,13 +328,6 @@
         </div>
       </div>
       <div class="setting-row">
-        <span>Meters panel <span class="muted-inline">(CPU, memory, agent tokens)</span></span>
-        <div class="seg">
-          <button class:on={settings.metersOpen} onclick={() => settings.setMetersOpen(true)}>On</button>
-          <button class:on={!settings.metersOpen} onclick={() => settings.setMetersOpen(false)}>Off</button>
-        </div>
-      </div>
-      <div class="setting-row">
         <span>Context % and plan limits <span class="muted-inline">(Claude Code status line)</span></span>
         {#if bridge?.active && bridge.installed}
           <span class="muted-inline">Active</span>

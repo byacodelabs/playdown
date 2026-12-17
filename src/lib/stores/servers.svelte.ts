@@ -98,7 +98,7 @@ class Servers {
       const r = await serverRealpath(host, folder);
       if (!r.dir) throw new Error(`${folder} is not a folder.`);
       await workspace.setRoot(remoteUri(host, r.path));
-      if (!settings.sidebarVisible) void settings.setSidebarVisible(true);
+      settings.showSideView("files");
     } catch (e) {
       ui.flash(`Couldn't open ${folder} on ${shortHost(host)}: ${e}`);
     }
