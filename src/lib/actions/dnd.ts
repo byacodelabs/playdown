@@ -50,7 +50,7 @@ export function draggable(node: HTMLElement, getData: () => DragData | null) {
     drag.x = e.clientX;
     drag.y = e.clientY;
     if (d0?.kind === "node") {
-      const hit = resolveDropTarget(e.clientX, e.clientY, d0.path);
+      const hit = resolveDropTarget(e.clientX, e.clientY, d0.paths ?? [d0.path]);
       drag.dropPath = hit?.dir ?? null;
       drag.dropLabel = hit?.label ?? "";
     }

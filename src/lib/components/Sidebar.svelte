@@ -7,7 +7,8 @@
     promptNewEntry,
     promptRename,
     selectedDir,
-    moveEntry,
+    moveEntries,
+    deleteEntries,
     closeFolder,
   } from "../fileActions";
   import FileTree from "./FileTree.svelte";
@@ -50,9 +51,19 @@
 
   function onKey(e: KeyboardEvent) {
     // Enter on a selected node → rename (prevent the row button's activation).
-    if (e.key === "Enter" && ui.selectedPath) {
+    if (e.key === "Enter" && ui.selectedPath && !ui.multi.length) {
       e.preventDefault();
       promptRename(ui.selectedPath);
+    }
+    // ⌘⌫ (or Delete) moves the selection to Trash, after one confirmation.
+    if ((e.key === "Backspace" && (e.metaKey || e.ctrlKey)) || e.key === "Delete") {
+      if (!ui.selection.length) return;
+      e.preventDefault();
+      void deleteEntries(ui.selection);
+    }
+    if (e.key === "Escape" && ui.multi.length) {
+      e.preventDefault();
+      ui.select(ui.selectedPath ?? ui.multi[0], ui.selectedIsDir);
     }
   }
 
@@ -60,7 +71,7 @@
   // published on the drag store, so the highlight and this drop always agree.
   function onTreeUp() {
     const d = drag.data;
-    if (d?.kind === "node" && drag.dropPath) void moveEntry(d.path, drag.dropPath);
+    if (d?.kind === "node" && drag.dropPath) void moveEntries(d.paths ?? [d.path], drag.dropPath);
   }
 
   const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));

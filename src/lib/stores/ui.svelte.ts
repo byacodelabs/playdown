@@ -30,6 +30,10 @@ class UI {
   /** Currently selected node in the sidebar tree (for ⌘C copy path, etc.). */
   selectedPath = $state<string | null>(null);
   selectedIsDir = $state(false);
+  /** Rows picked with ⌘-click (Ctrl-click off macOS) or Shift-click, in
+   *  tree order; empty when only selectedPath is selected. selectedPath
+   *  stays the anchor a Shift-click extends from. */
+  multi = $state<string[]>([]);
   /** File marked via "Select for Compare" (file-compare flow). */
   compareLeft = $state<string | null>(null);
   /** Transient toast (errors, confirmations). */
@@ -45,6 +49,41 @@ class UI {
   select(path: string, isDir: boolean) {
     this.selectedPath = path;
     this.selectedIsDir = isDir;
+    this.multi = [];
+  }
+
+  /** Everything selected in the tree. */
+  get selection(): string[] {
+    if (this.multi.length) return this.multi;
+    return this.selectedPath ? [this.selectedPath] : [];
+  }
+
+  isSelected(path: string): boolean {
+    return this.multi.length ? this.multi.includes(path) : this.selectedPath === path;
+  }
+
+  /** ⌘-click: add or remove one row, keeping the others. */
+  toggleSelect(path: string, isDir: boolean) {
+    const cur = this.selection;
+    if (cur.includes(path)) {
+      const rest = cur.filter((p) => p !== path);
+      this.multi = rest.length > 1 ? rest : [];
+      if (this.selectedPath === path) this.selectedPath = rest[rest.length - 1] ?? null;
+      return;
+    }
+    this.multi = [...cur, path];
+    this.selectedPath = path;
+    this.selectedIsDir = isDir;
+  }
+
+  /** Shift-click: the rows from the anchor to here (paths in tree order). */
+  selectRange(paths: string[]) {
+    this.multi = paths.length > 1 ? paths : [];
+  }
+
+  clearSelection() {
+    this.selectedPath = null;
+    this.multi = [];
   }
 
   showMenu(x: number, y: number, items: MenuItem[]) {

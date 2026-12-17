@@ -302,7 +302,10 @@
       const hasTextSelection = (window.getSelection()?.toString().length ?? 0) > 0;
       if (tag !== "INPUT" && tag !== "TEXTAREA" && !hasTextSelection) {
         e.preventDefault();
-        void copyText(splitRemote(ui.selectedPath)?.path ?? ui.selectedPath);
+        const paths = ui.selection.map((p) => splitRemote(p)?.path ?? p);
+        void copyText(paths.join("\n")).then(() =>
+          ui.flash(paths.length > 1 ? `${paths.length} paths copied` : "Path copied", "ok", 1500),
+        );
         return;
       }
     }

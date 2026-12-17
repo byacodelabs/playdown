@@ -25,34 +25,48 @@ export function selectedDir(): string | null {
   return workspace.root;
 }
 
-/** Move a file/folder into destDir (drag-and-drop). */
-export async function moveEntry(src: string, destDir: string) {
-  const srcBase = src.replace(/[/\\]+$/, "");
-  const dest = destDir.replace(/[/\\]+$/, "") + "/" + baseName(src);
-  if (dest === src) return; // already there
-  // Can't move a folder into itself or a descendant.
-  if (destDir === srcBase || destDir.startsWith(srcBase + "/")) return;
-  try {
-    await renamePath(src, dest);
-    groups.renamePath(src, dest);
-    if (ui.selectedPath === src) ui.selectedPath = dest;
-    await workspace.refresh();
-  } catch (e) {
-    console.error("Move failed:", e);
-    ui.flash(`Couldn't move ${baseName(src)}: ${e}`);
+/** Drop paths that sit inside another selected folder: moving or deleting
+ *  the folder already takes them along. */
+export function topLevel(paths: string[]): string[] {
+  const set = paths.map((p) => p.replace(/[/\\]+$/, ""));
+  return set.filter((p) => !set.some((o) => o !== p && p.startsWith(o + "/")));
+}
+
+/** Move files/folders into destDir (drag-and-drop), refreshing once. */
+export async function moveEntries(srcs: string[], destDir: string) {
+  const failed: string[] = [];
+  let moved = 0;
+  for (const src of topLevel(srcs)) {
+    const dest = destDir.replace(/[/\\]+$/, "") + "/" + baseName(src);
+    if (dest === src) continue; // already there
+    // Can't move a folder into itself or a descendant.
+    if (destDir === src || destDir.startsWith(src + "/")) continue;
+    try {
+      await renamePath(src, dest);
+      groups.renamePath(src, dest);
+      if (ui.selectedPath === src) ui.selectedPath = dest;
+      ui.multi = ui.multi.map((p) => (p === src ? dest : p));
+      moved++;
+    } catch (e) {
+      console.error("Move failed:", e);
+      failed.push(`${baseName(src)}: ${e}`);
+    }
   }
+  if (moved || failed.length) await workspace.refresh();
+  if (failed.length) ui.flash(`Couldn't move ${failed.join("; ")}`);
+  else if (moved > 1) ui.flash(`Moved ${moved} items to ${baseName(destDir)}`, "ok", 2500);
 }
 
 /** Destination folder for a sidebar drag at viewport point (x, y), or null
  *  when dropping there would do nothing. Hovering a folder row targets that
  *  folder; hovering a file row targets the folder that holds it (so a near
  *  miss still lands where the user aimed); empty tree space targets the
- *  workspace root. Rejects the moves `moveEntry` would refuse, so a highlight
+ *  workspace root. Rejects the moves `moveEntries` would refuse, so a highlight
  *  never promises a move that won't happen. */
 export function resolveDropTarget(
   x: number,
   y: number,
-  srcPath: string | null,
+  srcPaths: string[] | null,
 ): { dir: string; label: string } | null {
   const el = document.elementFromPoint(x, y) as HTMLElement | null;
   if (!el) return null;
@@ -69,13 +83,13 @@ export function resolveDropTarget(
   const label = () =>
     dir === workspace.root ? workspace.rootName || "root" : baseName(dir!);
   // A drag from Finder/Explorer has no source inside the tree: any folder goes.
-  if (!srcPath) return { dir, label: label() };
+  if (!srcPaths) return { dir, label: label() };
 
-  const src = srcPath.replace(/[/\\]+$/, "");
-  // Same guards as moveEntry: no move into itself or a descendant, and no
-  // move into the folder it already sits in.
-  if (dir === src || dir.startsWith(src + "/")) return null;
-  if (dir === parentDir(src)) return null;
+  const srcs = srcPaths.map((p) => p.replace(/[/\\]+$/, ""));
+  // Same guards as moveEntries: no move into itself or a descendant, and
+  // not when every item already sits in that folder.
+  if (srcs.some((src) => dir === src || dir!.startsWith(src + "/"))) return null;
+  if (srcs.every((src) => dir === parentDir(src))) return null;
   return { dir, label: label() };
 }
 
@@ -109,7 +123,7 @@ export async function closeFolder() {
     if (!ok) return;
   }
   groups.reset();
-  ui.selectedPath = null;
+  ui.clearSelection();
   await workspace.clear();
 }
 
@@ -160,25 +174,48 @@ export function promptNewEntry(dir: string, isDir: boolean) {
   });
 }
 
-/** Confirm, then move a file/folder to Trash and close any open tabs. */
-export async function deleteEntry(node: FileNode) {
-  const remote = splitRemote(node.path);
-  const question = remote
-    ? `Move "${node.name}" to the trash on the server (~/.playdown/trash)?`
-    : `Move "${node.name}" to Trash?`;
-  const ok = await confirm(question, {
-    title: "Delete",
-    kind: "warning",
-  });
+/** Confirm once, then move files/folders to Trash and close their tabs. */
+export async function deleteEntries(paths: string[]) {
+  const list = topLevel(paths);
+  if (!list.length) return;
+  const names = list.map(baseName);
+  const what =
+    list.length === 1
+      ? `"${names[0]}"`
+      : `${list.length} items (${names.slice(0, 4).join(", ")}${list.length > 4 ? ", ..." : ""})`;
+  const question = splitRemote(list[0])
+    ? `Move ${what} to the trash on the server (~/.playdown/trash)?`
+    : `Move ${what} to Trash?`;
+  const ok = await confirm(question, { title: "Delete", kind: "warning" });
   if (!ok) return;
-  try {
-    await deletePath(node.path);
-    groups.closeUnder(node.path);
-    await workspace.refresh();
-  } catch (e) {
-    console.error("Delete failed:", e);
-    ui.flash(`Couldn't delete ${node.name}: ${e}`);
+  const failed: string[] = [];
+  for (const p of list) {
+    try {
+      await deletePath(p);
+      groups.closeUnder(p);
+    } catch (e) {
+      console.error("Delete failed:", e);
+      failed.push(`${baseName(p)}: ${e}`);
+    }
   }
+  ui.clearSelection();
+  await workspace.refresh();
+  if (failed.length) ui.flash(`Couldn't delete ${failed.join("; ")}`);
+  else if (list.length > 1) ui.flash(`Moved ${list.length} items to Trash`, "ok", 2500);
+}
+
+/** Right-click menu for a multi-selection. */
+export function selectionMenuItems(paths: string[]): MenuItem[] {
+  const shown = paths.map((p) => splitRemote(p)?.path ?? p);
+  return [
+    { label: `Copy ${paths.length} Paths`, action: () => void copyText(shown.join("\n")) },
+    {
+      label: `Delete ${paths.length} Items`,
+      danger: true,
+      separator: true,
+      action: () => void deleteEntries(paths),
+    },
+  ];
 }
 
 /** Open a file in the OS default browser (used for .html). */
@@ -199,7 +236,7 @@ export function nodeMenuItems(node: FileNode): MenuItem[] {
     { label: "Rename…", separator: true, action: () => promptRename(node.path) },
     { label: "New File…", action: () => promptNewEntry(dir, false) },
     { label: "New Folder…", action: () => promptNewEntry(dir, true) },
-    { label: "Delete", danger: true, separator: true, action: () => void deleteEntry(node) },
+    { label: "Delete", danger: true, separator: true, action: () => void deleteEntries([node.path]) },
   ];
   if (!node.is_dir && isHtml(node.path) && !splitRemote(node.path)) {
     items.unshift({ label: "Open in Browser", action: () => openInBrowser(node.path) });
