@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 use tauri::{AppHandle, Manager};
 
-const SCRIPT: &str = include_str!("../shell-integration/pd-meter");
+pub(crate) const SCRIPT: &str = include_str!("../shell-integration/pd-meter");
 /// A status JSON is a few KB; anything bigger is not one.
 const MAX_FILE: u64 = 256 * 1024;
 
@@ -151,21 +151,8 @@ pub async fn agent_meters(ids: Vec<String>) -> Vec<TermMeter> {
         .unwrap_or_default()
 }
 
-#[derive(Serialize)]
-pub struct MeterSetup {
-    /// Where the script lives (or will).
-    script: String,
-    installed: bool,
-    /// The user's status line already goes through the script.
-    active: bool,
-    /// The user's current status line command, if any.
-    current: Option<String>,
-    /// What to put in Claude Code's settings.json.
-    snippet: String,
-    settings_path: String,
-}
 
-fn sh_quote(s: &str) -> String {
+pub(crate) fn sh_quote(s: &str) -> String {
     if !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "/._-+:@%".contains(c))
@@ -177,7 +164,7 @@ fn sh_quote(s: &str) -> String {
 }
 
 /// The status line command that runs the script, then the user's own one.
-fn wrapped(current: Option<&str>, script: &str) -> String {
+pub(crate) fn wrapped(current: Option<&str>, script: &str) -> String {
     let script = sh_quote(script);
     match current.map(str::trim).filter(|c| !c.is_empty()) {
         None => script,
@@ -190,59 +177,7 @@ fn wrapped(current: Option<&str>, script: &str) -> String {
     }
 }
 
-fn snippet(status_line: Option<&Value>, script: &str) -> String {
-    let current = status_line
-        .and_then(|s| s.get("command"))
-        .and_then(Value::as_str);
-    let mut obj = match status_line {
-        Some(Value::Object(m)) => m.clone(),
-        _ => serde_json::Map::new(),
-    };
-    obj.insert("type".into(), Value::from("command"));
-    obj.insert("command".into(), Value::from(wrapped(current, script)));
-    let body = serde_json::to_string_pretty(&Value::Object(obj)).unwrap_or_default();
-    format!("\"statusLine\": {body}")
-}
-
-/// Report the bridge state; with `install`, (re)write the script first.
-#[tauri::command]
-pub async fn meter_setup(install: bool) -> Result<MeterSetup, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let home = crate::proc::home().ok_or("no home folder")?;
-        let script = home.join(".playdown").join("bin").join("pd-meter");
-        if install {
-            write_script(&script)
-                .map_err(|e| format!("could not write {}: {e}", script.display()))?;
-        }
-        let installed = std::fs::read_to_string(&script).ok().as_deref() == Some(SCRIPT);
-        let settings = crate::agent_usage::claude_dir()
-            .ok_or("no Claude Code folder")?
-            .join("settings.json");
-        // Only the statusLine key is looked at.
-        let status_line = std::fs::read(&settings)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| v.get("statusLine").cloned());
-        let current = status_line
-            .as_ref()
-            .and_then(|s| s.get("command"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let script_str = script.to_string_lossy().into_owned();
-        Ok(MeterSetup {
-            installed,
-            active: current.as_deref().is_some_and(|c| c.contains("pd-meter")),
-            snippet: snippet(status_line.as_ref(), &script_str),
-            current,
-            script: script_str,
-            settings_path: settings.to_string_lossy().into_owned(),
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-fn write_script(path: &Path) -> std::io::Result<()> {
+pub(crate) fn write_script(path: &Path) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -345,19 +280,6 @@ mod tests {
             wrapped(None, "/Users/my name/pd-meter"),
             "'/Users/my name/pd-meter'"
         );
-    }
-
-    #[test]
-    fn snippet_keeps_other_status_line_keys() {
-        let v: Value =
-            serde_json::from_str(r#"{"type":"command","command":"bash a.sh","padding":2}"#)
-                .unwrap();
-        let out = snippet(Some(&v), "/p/pd-meter");
-        assert!(out.starts_with("\"statusLine\": {"));
-        assert!(out.contains("\"padding\": 2"));
-        assert!(out.contains("\"command\": \"/p/pd-meter bash a.sh\""));
-        let out = snippet(None, "/p/pd-meter");
-        assert!(out.contains("\"type\": \"command\""));
     }
 
     /// The script itself: writes inside Playdown, writes nothing outside,

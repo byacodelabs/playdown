@@ -1,3 +1,4 @@
+mod agent_setup;
 mod agent_usage;
 mod bridge;
 mod git;
@@ -601,11 +602,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_dir_tree,
             meters::sys_sample,
+            agent_setup::agent_providers,
+            agent_setup::claude_meter_connect,
+            agent_setup::codex_limits,
             keep_awake::keep_awake_get,
             keep_awake::keep_awake_set,
             agent_usage::agent_usage,
             meter_bridge::agent_meters,
-            meter_bridge::meter_setup,
             voice::voice_status,
             voice::voice_transcribe,
             is_dir,

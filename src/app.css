@@ -2760,136 +2760,399 @@ kbd {
   transition: width 0.15s linear;
 }
 
-/* Meters panel and status bar chip */
+/* Meters: status values use the fixed status palette (with a word next to
+   the dot, never color alone); the rest uses the theme's inks. */
+:root {
+  --st-ok: #0aac23;
+  --st-warn: #fbb315;
+  --st-crit: #dc3c3d;
+}
+.h-ok { --st: var(--st-ok); }
+.h-warn { --st: var(--st-warn); }
+.h-critical { --st: var(--st-crit); }
+
+/* Status bar chip */
 .meter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 9px 1px 7px;
+  border-radius: 10px;
   font-family: var(--mono);
   font-size: 11px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--st) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--st) 45%, transparent);
+  transition: background 0.3s ease, box-shadow 0.3s ease;
 }
-.meter-chip.warn {
-  color: #d29922;
+.meter-chip:hover {
+  background: color-mix(in srgb, var(--st) 26%, transparent);
 }
-.meter-chip.critical {
-  color: var(--danger);
+.meter-chip .mt-dot {
+  background: var(--st);
 }
+.meter-chip.h-critical .mt-dot {
+  animation: voice-blink 1s ease-in-out infinite;
+}
+.meter-chip .chip-word {
+  font-family: var(--font, inherit);
+  font-weight: 600;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 .meters-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 8px 12px 12px;
-  font-size: 12px;
+  padding: 2px 12px 14px;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
 }
 .mt-section {
-  margin: 10px 0 6px;
+  margin: 14px 0 8px;
   font-size: 10px;
   font-weight: 700;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
   color: var(--text-faint);
 }
 .mt-section:first-child {
-  margin-top: 0;
+  margin-top: 4px;
 }
-.mt-row {
+.mt-section-row {
   display: flex;
-  justify-content: space-between;
   align-items: baseline;
-  gap: 8px;
-  margin-top: 6px;
+  justify-content: space-between;
 }
-.mt-label {
+.mt-sub {
+  margin-left: 4px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.mt-note {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-faint);
+  margin: 4px 0;
+}
+.mt-num {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.mt-link {
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: 11px;
+  color: var(--accent);
+  cursor: pointer;
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 500;
+}
+.mt-link:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+.mt-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--st, var(--text-faint));
+  flex-shrink: 0;
+}
+
+/* Ring gauges */
+.mt-gauges {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+.mt-gauge {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 4px 8px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--st) 7%, var(--bg-soft)), var(--bg-soft));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--st) 20%, var(--border));
+}
+.mt-gauge svg {
+  width: 100%;
+  max-width: 84px;
+  aspect-ratio: 1;
+  /* One glow pass for the whole ring: cheaper than one per segment. */
+  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--st) 45%, transparent));
+}
+.mt-gauge .seg {
+  fill: none;
+  stroke-width: 7;
+  stroke: color-mix(in srgb, var(--st) 16%, var(--bg-hover));
+  transition: stroke 0.25s ease;
+}
+.mt-gauge .seg.on {
+  stroke: var(--st);
+}
+.mt-gauge-center {
+  position: absolute;
+  top: 8px;
+  left: 0;
+  right: 0;
+  aspect-ratio: 1;
+  max-height: 84px;
+  margin: 0 auto;
+  width: min(84px, calc(100% - 8px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.mt-gauge-val {
+  font-family: var(--mono);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.mt-gauge-label {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.mt-gauge-sub {
+  margin-top: -6px;
+  max-width: 100%;
+  font-family: var(--mono);
+  font-size: 10px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.mt-val {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--text);
-  white-space: nowrap;
+.mt-state {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+  font-size: 10px;
+  color: var(--text-muted);
 }
-.mt-bar {
-  height: 4px;
-  margin-top: 4px;
-  border-radius: 2px;
+
+/* CPU sparkline */
+.mt-spark {
+  position: relative;
+  margin-top: 8px;
+  padding: 6px 8px 4px;
+  border-radius: 8px;
   background: var(--bg-soft);
-  overflow: hidden;
+  cursor: crosshair;
 }
-.mt-bar.unknown {
-  background: repeating-linear-gradient(90deg, var(--bg-soft) 0 4px, transparent 4px 8px);
+.mt-spark-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--text-faint);
+  margin-bottom: 2px;
 }
-.mt-fill {
+.mt-spark svg {
   display: block;
-  height: 100%;
-  background: var(--accent);
-  transition: width 0.4s ease;
+  width: 100%;
+  height: 30px;
 }
-.mt-fill.warn {
-  background: #d29922;
+.mt-spark-grid {
+  stroke: var(--border);
+  stroke-width: 0.5;
+  stroke-dasharray: 1 1.5;
+  vector-effect: non-scaling-stroke;
 }
-.mt-fill.high {
-  background: var(--danger);
+.mt-spark-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
 }
-.mt-pressure.warn {
-  color: #d29922;
+.mt-spark-area {
+  fill: color-mix(in srgb, var(--accent) 16%, transparent);
 }
-.mt-pressure.critical {
-  color: var(--danger);
+.mt-spark-cursor {
+  position: absolute;
+  top: 20px;
+  bottom: 4px;
+  width: 1px;
+  margin-left: 8px;
+  background: var(--text-muted);
+  transform: translateX(-0.5px);
+  pointer-events: none;
 }
-.mt-note {
+
+/* Plan-limit cards */
+.mt-card {
+  margin-bottom: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.mt-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.mt-prov {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.mt-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 9px;
+  font-size: 10px;
+  color: var(--text-muted);
+  background: var(--bg-hover);
+}
+.mt-badge.live {
+  --st: var(--st-ok);
+  color: var(--text);
+  background: color-mix(in srgb, var(--st-ok) 16%, transparent);
+}
+.mt-badge.live .mt-dot {
+  animation: voice-blink 2s ease-in-out infinite;
+}
+.mt-badge.warn {
+  color: var(--text);
+  background: color-mix(in srgb, var(--st-warn) 20%, transparent);
+}
+.mt-cta {
+  width: 100%;
   margin-top: 6px;
-  font-size: 11px;
+}
+.mt-card-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-top: 6px;
+  font-size: 10px;
   color: var(--text-faint);
 }
-.mt-sub {
-  margin-left: 4px;
-  font-weight: 400;
-  text-transform: none;
-  letter-spacing: 0;
-}
-.mt-folder {
+.mt-win {
   margin-top: 8px;
-  font-weight: 600;
-  font-size: 12px;
+}
+.mt-win-top,
+.mt-win-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.mt-win-name {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.mt-win-foot {
+  margin-top: 3px;
+  font-size: 10px;
+  color: var(--text-faint);
+}
+.mt-warn-text {
   color: var(--text);
+  font-weight: 600;
+}
+.mt-meter {
+  position: relative;
+  height: 8px;
+  margin-top: 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--st) 15%, var(--bg-hover));
+}
+.mt-meter.thin {
+  height: 4px;
+  border-radius: 2px;
+}
+.mt-meter-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: inherit;
+  background: var(--st);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--st) 45%, transparent);
+  transition: width 0.4s ease;
+}
+/* Time gone in the window: past it, the use runs ahead of the clock. */
+.mt-pace {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--text);
+  box-shadow: 0 0 0 1.5px var(--bg-soft);
+}
+
+/* Terminals and sessions */
+.mt-item {
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+}
+.mt-item:last-child {
+  border-bottom: none;
+}
+.mt-item.idle {
+  opacity: 0.6;
+}
+.mt-item-top,
+.mt-item-foot,
+.mt-kv {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+.mt-item-name {
+  font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.mt-agent {
-  margin-top: 4px;
-  padding: 2px 0 6px 8px;
-  border-left: 2px solid var(--border);
-}
-.mt-agent.idle {
-  opacity: 0.6;
-}
-.mt-agent .mt-row:first-child {
-  margin-top: 2px;
-}
-.mt-model {
-  color: var(--text);
-  font-family: var(--mono);
+.mt-item-foot,
+.mt-kv {
+  margin-top: 3px;
   font-size: 11px;
+  color: var(--text-muted);
 }
-.mt-age {
-  color: var(--text-faint);
+.mt-chip {
+  padding: 0 6px;
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  background: var(--bg-hover);
+  white-space: nowrap;
 }
-.mt-limit {
+.mt-folder {
   margin-top: 6px;
   font-size: 11px;
-  color: var(--danger);
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.setting-snippet {
-  margin: 6px 0;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--bg-soft);
+.mt-age {
   font-family: var(--mono);
-  font-size: 11px;
-  white-space: pre-wrap;
-  word-break: break-all;
-  user-select: text;
-  -webkit-user-select: text;
+  font-size: 10px;
+  color: var(--text-faint);
 }
 
 /* Voice input */
@@ -3084,8 +3347,13 @@ select.setting-input {
 }
 .side-sec.sec-servers:not(.folded),
 .side-sec.sec-meters:not(.folded) {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-height: 90px;
+}
+/* Next to a list, a panel keeps its natural height up to 45%. */
+.side-stack:has(.sec-files:not(.folded), .sec-outline:not(.folded)) .side-sec.sec-servers:not(.folded),
+.side-stack:has(.sec-files:not(.folded), .sec-outline:not(.folded)) .side-sec.sec-meters:not(.folded) {
+  flex: 0 1 auto;
   max-height: 45%;
 }
 .side-sec-head {

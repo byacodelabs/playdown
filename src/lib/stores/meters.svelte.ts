@@ -44,7 +44,36 @@ export interface TermMeter {
   updated_at: number;
 }
 
+/** An agent and how Playdown can show its plan limits (agent_setup.rs). */
+export interface Provider {
+  id: "claude" | "codex" | "opencode";
+  name: string;
+  installed: boolean;
+  logged_in: boolean | null;
+  login_cmd: string | null;
+  /** "bridge" = needs Connect, "auto" = read from its files, "none". */
+  limits: "bridge" | "auto" | "none";
+  connected: boolean;
+  note: string | null;
+}
+
+export interface CodexWindow {
+  used_percentage: number;
+  window_minutes: number | null;
+  resets_at: number | null;
+}
+
+export interface CodexLimits {
+  primary: CodexWindow | null;
+  secondary: CodexWindow | null;
+  updated_at: number;
+}
+
+export type Health = "ok" | "warn" | "critical";
+
 const SYS_EVERY_MS = 2000;
+/** CPU history kept for the sparkline: two minutes at one reading per 2 s. */
+const HISTORY = 60;
 const AGENTS_EVERY_MS = 5000;
 
 /** Local folders whose Claude Code sessions are worth reading: each local
@@ -69,6 +98,62 @@ class Meters {
   termMeters = $state<TermMeter[]>([]);
   /** When agents was last read (ms), 0 = not yet. */
   agentsAt = $state(0);
+  /** CPU busy share, oldest first (only while a view reads it). */
+  cpuHistory = $state<number[]>([]);
+  providers = $state<Provider[] | null>(null);
+  providersBusy = $state(false);
+  codex = $state<CodexLimits | null>(null);
+
+  /** CPU averaged over the last ~10 s, so one busy moment does not turn
+   *  the status chip red. */
+  get cpuSmooth(): number | null {
+    const h = this.cpuHistory.slice(-5);
+    return h.length ? h.reduce((a, b) => a + b, 0) / h.length : null;
+  }
+
+  get cpuHealth(): Health {
+    const c = this.cpuSmooth;
+    return c == null ? "ok" : c >= 0.9 ? "critical" : c >= 0.7 ? "warn" : "ok";
+  }
+
+  /** macOS memory pressure when known (the system's own judgment: a full
+   *  RAM is normal there), else how full it is. */
+  get memHealth(): Health {
+    const s = this.sys;
+    if (s?.pressure) return s.pressure === "normal" ? "ok" : s.pressure;
+    if (s?.mem_used == null || !s.mem_total) return "ok";
+    const r = s.mem_used / s.mem_total;
+    return r >= 0.95 ? "critical" : r >= 0.85 ? "warn" : "ok";
+  }
+
+  get health(): Health {
+    const order: Health[] = ["ok", "warn", "critical"];
+    return order[Math.max(order.indexOf(this.cpuHealth), order.indexOf(this.memHealth))];
+  }
+
+  /** Agents and their login / meter state; runs their status commands, so
+   *  only on demand (the Meters view opening, Refresh, after Connect). */
+  async loadProviders() {
+    if (this.providersBusy) return;
+    this.providersBusy = true;
+    try {
+      this.providers = await invoke<Provider[]>("agent_providers");
+    } catch (e) {
+      console.error("agent_providers failed:", e);
+    } finally {
+      this.providersBusy = false;
+    }
+  }
+
+  /** Put the plan-limit meter into Claude Code's settings (or take it out). */
+  async connectClaude(on: boolean) {
+    this.providersBusy = true;
+    try {
+      this.providers = await invoke<Provider[]>("claude_meter_connect", { on });
+    } finally {
+      this.providersBusy = false;
+    }
+  }
 
   private sysLeases = 0;
   private sysTimer: ReturnType<typeof setInterval> | undefined;
@@ -144,12 +229,15 @@ class Meters {
     const ids = terminal.sessions.filter((s) => !s.server).map((s) => s.id);
     this.agentBusy = true;
     try {
-      const [agents, termMeters] = await Promise.all([
+      const codexOn = this.providers?.some((p) => p.id === "codex" && p.installed) ?? false;
+      const [agents, termMeters, codex] = await Promise.all([
         cwds.length ? invoke<AgentSession[]>("agent_usage", { cwds }) : Promise.resolve([]),
         ids.length ? invoke<TermMeter[]>("agent_meters", { ids }) : Promise.resolve([]),
+        codexOn ? invoke<CodexLimits | null>("codex_limits") : Promise.resolve(null),
       ]);
       this.agents = agents;
       this.termMeters = termMeters;
+      this.codex = codex;
       this.agentsAt = Date.now();
     } catch (e) {
       console.error("agent_usage failed:", e);
@@ -160,7 +248,9 @@ class Meters {
 
   private async readSys() {
     try {
-      this.sys = await invoke<SysSample>("sys_sample");
+      const s = await invoke<SysSample>("sys_sample");
+      this.sys = s;
+      if (s.cpu_busy != null) this.cpuHistory = [...this.cpuHistory.slice(1 - HISTORY), s.cpu_busy];
     } catch (e) {
       console.error("sys_sample failed:", e);
     }

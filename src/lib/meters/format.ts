@@ -43,8 +43,28 @@ export function resetAt(epochSecs: number | null | undefined, now = new Date()):
   return `${d.toLocaleDateString([], { weekday: "short" })} ${hm}`;
 }
 
-/** Bar fill level: "" below 70%, "warn" up to 90%, "high" above. */
-export function level(share: number | null | undefined): "" | "warn" | "high" {
-  if (share == null || !Number.isFinite(share)) return "";
-  return share >= 0.9 ? "high" : share >= 0.7 ? "warn" : "";
+/** Time until a moment: "45m", "2h 14m", "3d 4h". */
+export function until(epochSecs: number | null | undefined, nowMs = Date.now()): string {
+  if (epochSecs == null || !Number.isFinite(epochSecs)) return NA;
+  const m = Math.max(0, Math.round((epochSecs * 1000 - nowMs) / 60_000));
+  if (m < 60) return `${m}m`;
+  if (m < 1440) return `${Math.floor(m / 60)}h ${m % 60}m`;
+  return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+}
+
+/** Share of a rolling window already gone (for a pace marker), or null. */
+export function elapsed(
+  resetsAt: number | null | undefined,
+  windowMinutes: number | null | undefined,
+  nowMs = Date.now(),
+): number | null {
+  if (resetsAt == null || !windowMinutes) return null;
+  const left = (resetsAt * 1000 - nowMs) / 60_000;
+  return Math.min(1, Math.max(0, 1 - left / windowMinutes));
+}
+
+/** Health of a share against warn / critical lines. */
+export function health(share: number | null | undefined, warn = 0.7, critical = 0.9): "ok" | "warn" | "critical" {
+  if (share == null || !Number.isFinite(share)) return "ok";
+  return share >= critical ? "critical" : share >= warn ? "warn" : "ok";
 }

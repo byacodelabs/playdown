@@ -11,14 +11,6 @@
   import { invoke } from "@tauri-apps/api/core";
   import type { TitlebarColor } from "../types";
 
-  interface MeterSetup {
-    script: string;
-    installed: boolean;
-    active: boolean;
-    current: string | null;
-    snippet: string;
-    settings_path: string;
-  }
   interface VoiceStatus {
     cli: string | null;
     models: string[];
@@ -61,28 +53,6 @@
     setTimeout(() => (voiceCopied = ""), 1600);
   }
 
-  let bridge = $state<MeterSetup | null>(null);
-  let bridgeOpen = $state(false);
-  let bridgeError = $state("");
-  let snippetCopied = $state(false);
-
-  async function loadBridge(install: boolean) {
-    bridgeError = "";
-    try {
-      bridge = await invoke<MeterSetup>("meter_setup", { install });
-      if (install) bridgeOpen = true;
-    } catch (e) {
-      bridgeError = String(e);
-    }
-  }
-
-  function copySnippet() {
-    if (!bridge) return;
-    void copyText(bridge.snippet);
-    snippetCopied = true;
-    setTimeout(() => (snippetCopied = false), 1600);
-  }
-
   const titlebarColors = Object.keys(TITLEBAR_COLORS) as TitlebarColor[];
 
   let cliStatus = $state("");
@@ -108,12 +78,8 @@
   ];
   let tab = $state<Tab>("general");
 
-  // Show whether the status line bridge is set up when the tab opens.
   $effect(() => {
-    if (tab === "terminal") {
-      void loadBridge(false);
-      void loadVoice();
-    }
+    if (tab === "terminal") void loadVoice();
   });
 
   // Companions attached to the bridge (playdown-remote and friends), polled
@@ -327,28 +293,10 @@
           <button class:on={!settings.metersChip} onclick={() => settings.setMetersChip(false)}>Off</button>
         </div>
       </div>
-      <div class="setting-row">
-        <span>Context % and plan limits <span class="muted-inline">(Claude Code status line)</span></span>
-        {#if bridge?.active && bridge.installed}
-          <span class="muted-inline">Active</span>
-        {:else}
-          <button class="btn-secondary" onclick={() => loadBridge(true)}>Set up</button>
-        {/if}
-      </div>
-      {#if bridgeError}<p class="muted small">Failed: {bridgeError}</p>{/if}
-      {#if bridge && bridgeOpen && !(bridge.active && bridge.installed)}
-        <p class="muted small">
-          Script written to <code>{bridge.script}</code>. Put this in <code>{bridge.settings_path}</code>, in place of
-          any "statusLine" there. Playdown never edits that file.
-          {#if bridge.current}Your current status line still shows: the script runs it after copying the numbers.{/if}
-        </p>
-        <pre class="setting-snippet">{bridge.snippet}</pre>
-        <div class="setting-row">
-          <span class="muted-inline">Applies to Claude Code sessions started after the change.</span>
-          <button class="btn-secondary" onclick={copySnippet}>{snippetCopied ? "Copied" : "Copy"}</button>
-        </div>
-      {/if}
-      <p class="muted small">Read only while shown, never stored, never sent anywhere.</p>
+      <p class="muted small">
+        The rest (CPU and memory gauges, agent tokens, plan limits with one-click Connect) is in the sidebar's
+        Meters view. Read only while shown, never stored, never sent anywhere.
+      </p>
     </section>
 
     <section>

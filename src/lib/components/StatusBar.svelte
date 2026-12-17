@@ -121,11 +121,13 @@
     <span class="counts">{Math.round(settings.zoom * 100)}%</span>
     {#if settings.metersChip}
       <button
-        class="status-btn meter-chip {meters.sys?.pressure ?? ''}"
-        title="CPU and memory in use (click for the Meters panel)"
+        class="status-btn meter-chip h-{meters.health}"
+        title="CPU {pct(meters.cpuSmooth)} ({meters.cpuHealth === 'ok' ? 'normal' : meters.cpuHealth}), memory {meters.memHealth === 'ok' ? 'normal' : meters.memHealth}{meters.sys?.pressure ? ' (macOS memory pressure)' : ''}. Click for Meters."
         onclick={() => settings.showSideView("meters")}
       >
-        CPU {pct(meters.sys?.cpu_busy)} · RAM {gib(meters.sys?.mem_used)}/{gib(meters.sys?.mem_total)} GB
+        <span class="mt-dot"></span>
+        CPU {pct(meters.cpuSmooth ?? meters.sys?.cpu_busy)} · RAM {gib(meters.sys?.mem_used)}/{gib(meters.sys?.mem_total)} GB
+        {#if meters.health !== "ok"}<span class="chip-word">{meters.health === "critical" ? "Critical" : "Busy"}</span>{/if}
       </button>
     {/if}
     {#if keepAwake.supported}
