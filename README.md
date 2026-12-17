@@ -81,9 +81,9 @@ pnpm tauri build      # bundle for your OS
 **The editor:**
 
 - **One sidebar, stacked views** - Files, Servers, Meters and Outline share the sidebar: show any mix from the icon rail, fold each one by its header, `⌘B` collapses the whole sidebar to the rail.
-- 📂 **Folder tree** — open a folder (or drag one onto the window); all files including dotfiles, nested indent guides, drag-and-drop to move (the destination folder lights up under the pointer), Finder/file-manager drops to import
+- 📂 **Folder tree** — open a folder (or drag one onto the window); all files including dotfiles, nested indent guides, drag-and-drop to move (the destination folder lights up under the pointer), Finder/file-manager drops to import. Select several with `⌘`-click (Ctrl-click off macOS) or Shift-click to drag them together, copy their paths (`⌘C`) or move them to Trash (`⌘⌫`, one confirmation)
 - 🗂️ **Tabs & split panes** — drag tabs to reorder, move between groups, or split to any edge (VSCode-style, nested, resizable); `⌘\` splits right
-- ✏️ **Edit ⇄ Preview** — per-pane toggle for markdown (`⌘E`); edit left, live preview right, and `⌘F` finds inside the rendered view too
+- ✏️ **Edit ⇄ Preview** — markdown (and HTML on macOS) opens rendered, `⌘E` flips to the source; edit left, live preview right, and `⌘F` finds inside the rendered view too
 - 🔎 **Quick Open** (`⌘P`), **global search** across file contents (`⌘⇧F`), **find/replace** in the editor (`⌘F`), **go to line** (`⌘G`)
 - ⚡ **Command palette** (`⌘⇧P`) — every action, keybinding, and recent folder
 - 🧭 **Outline**, 🧩 **frontmatter-aware** (foldable in editor, metadata card in preview), ✨ **GFM**, 🧜 **Mermaid** (lazy-loaded)
@@ -91,8 +91,8 @@ pnpm tauri build      # bundle for your OS
 - 🎨 **Syntax colors for source files** — `.ts`, `.js`, `.go`, `.rs`, `.py`, `.html`, `.css` and ~30 more (highlighting only: no compiler, no diagnostics)
 - 🖼️ **Image preview** — png/jpg/gif/webp/svg/bmp/ico/avif inline; `.html` files preview inside Playdown on macOS (see above) and open in your browser on double-click
 - 🗃️ **File ops** — new file/folder, rename, delete to Trash, copy full/relative path
-- ⌨️ **`playdown` CLI** — `playdown .` opens a folder from your shell; `--update` pulls the latest release
-- 🪟 **Multi-window** (File ▸ New Window) with per-window titlebar colors, 🔍 **zoom**, ⚙️ **settings** (`⌘,`) with fully rebindable shortcuts, 🌗 **three GitHub palettes** (dark / dark dimmed / light) with an **adaptive mode** that follows the clock, session persisted across restarts
+- ⌨️ **`playdown` CLI** — `playdown .` opens a folder from your shell; `--update` pulls the latest release. Settings ▸ General installs it (and shows where it is, with an Uninstall)
+- 🪟 **Multi-window** (File ▸ New Window) with per-window titlebar colors, 🔍 **zoom** (the terminal text scales with it), ⚙️ **settings** (`⌘,`) with fully rebindable shortcuts, 🌗 **three GitHub palettes** (dark / dark dimmed / light) with an **adaptive mode** that follows the clock, session persisted across restarts
 
 **The deal:**
 
@@ -102,9 +102,11 @@ pnpm tauri build      # bundle for your OS
 
 Left the desk while an agent works? Three steps:
 
-1. Playdown → **Settings → Terminal & agents → Remote access: On**
+1. Playdown → **Settings → Remote → Remote access: On**
    (Playdown runs the companion for you and shows the QR right in Settings.)
-2. If the companion isn't installed yet:
+2. If the companion isn't installed yet, click **Install playdown-remote** there: it runs the
+   companion's own installer (below), which puts the latest release in `/usr/local/bin` or
+   `~/.local/bin` without sudo. Or run it yourself:
    ```bash
    curl -fsSL https://raw.githubusercontent.com/z-alamsyah/playdown-remote/main/install.sh | sh
    ```
