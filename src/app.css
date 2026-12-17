@@ -413,8 +413,13 @@ button {
   background: var(--accent-soft);
   color: var(--accent);
 }
+/* Accent-tinted, not the hover grey: several selected rows must stand out
+   from the one under the pointer. */
 .row.selected {
-  background: var(--bg-hover);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.row.selected:hover {
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
 }
 .row.file.active.selected {
   background: var(--accent-soft);
