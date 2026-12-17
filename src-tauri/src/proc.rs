@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -92,6 +93,81 @@ fn collect(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
 /// git/gh are told not to ask. Err = could not start, or timed out (killed
 /// and reaped). A non-zero exit is NOT an error here: check `status`.
 pub fn run(cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
+    run_inner(cmd, timeout, None)
+}
+
+/// A long job the user starts and can stop (an install, a download), one at
+/// a time. It runs in its own process group, so stopping it, or Playdown
+/// quitting, ends the helpers it started as well (brew runs curl, git and
+/// ruby): nothing is left running behind the app.
+pub struct Job {
+    running: AtomicBool,
+    stop: AtomicBool,
+    /// Process group of the running child, 0 when none.
+    pgid: AtomicI32,
+}
+
+impl Job {
+    pub const fn new() -> Self {
+        Job {
+            running: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            pgid: AtomicI32::new(0),
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Acquire)
+    }
+
+    /// Like `run`, but stoppable. Err("stopped") when `stop` ended it.
+    pub fn run(&self, cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
+        if self.running.swap(true, Ordering::AcqRel) {
+            return Err("already running".into());
+        }
+        self.stop.store(false, Ordering::Release);
+        let out = run_inner(cmd, timeout, Some(self));
+        self.pgid.store(0, Ordering::Release);
+        self.running.store(false, Ordering::Release);
+        out
+    }
+
+    /// Ask the running child (and its group) to end now. Safe to call when
+    /// nothing runs, and from the app's exit handler: the signal is sent
+    /// right here, not left to the waiting thread.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        signal_group(self.pgid.load(Ordering::Acquire), false);
+    }
+}
+
+impl Default for Job {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// SIGTERM (or SIGKILL with `hard`) to a whole process group.
+fn signal_group(pgid: i32, hard: bool) {
+    #[cfg(unix)]
+    if pgid > 0 {
+        let sig = if hard { libc::SIGKILL } else { libc::SIGTERM };
+        // SAFETY: plain syscall on a group id we created; errors (group
+        // already gone) are fine to ignore.
+        unsafe {
+            libc::killpg(pgid, sig);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (pgid, hard);
+}
+
+fn run_inner(cmd: &mut Command, timeout: Duration, job: Option<&Job>) -> Result<Output, String> {
+    #[cfg(unix)]
+    if job.is_some() {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -106,6 +182,25 @@ pub fn run(cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
         cmd.creation_flags(0x0800_0000);
     }
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    if let Some(j) = job {
+        // The group id is the child's pid (process_group(0) above).
+        j.pgid.store(child.id() as i32, Ordering::Release);
+    }
+    // Ends the child: the whole group for a job (a polite SIGTERM, then
+    // SIGKILL if it lingers), the child alone otherwise; always reaped.
+    let end = |child: &mut std::process::Child| {
+        if let Some(j) = job {
+            let pgid = j.pgid.load(Ordering::Acquire);
+            signal_group(pgid, false);
+            let give_up = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < give_up && matches!(child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            signal_group(pgid, true);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    };
     // Read both pipes while waiting: a child that fills a pipe buffer would
     // otherwise block forever.
     let out = child.stdout.take().map(collect);
@@ -115,19 +210,31 @@ pub fn run(cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
+            Ok(None) if job.is_some_and(|j| j.stop.load(Ordering::Acquire)) => {
+                end(&mut child);
+                return Err("stopped".to_string());
+            }
             Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
+                end(&mut child);
                 return Err("timed out".to_string());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                end(&mut child);
                 return Err(e.to_string());
             }
         }
     };
+    if let Some(j) = job {
+        // Whatever the child left in its group (a helper it did not wait
+        // for) goes with it.
+        signal_group(j.pgid.load(Ordering::Acquire), true);
+        // stop() signals the group itself, so the child may be gone before
+        // the loop saw the request: that is still a stop, not a result.
+        if j.stop.load(Ordering::Acquire) {
+            return Err("stopped".to_string());
+        }
+    }
     let grab = |rx: Option<mpsc::Receiver<Vec<u8>>>| {
         rx.and_then(|r| r.recv_timeout(Duration::from_secs(2)).ok())
             .unwrap_or_default()
@@ -156,6 +263,50 @@ pub fn failure_text(o: &Output) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_job_ends_its_whole_group() {
+        static JOB: Job = Job::new();
+        let dir = std::env::temp_dir().join(format!("pd-job-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pidfile = dir.join("grandchild.pid");
+        // The child starts a grandchild (like brew starting curl) and waits.
+        let script = format!("sleep 30 & echo $! > {}; wait", pidfile.display());
+        let t = std::thread::spawn(move || JOB.run(&mut sh(&script), Duration::from_secs(20)));
+        let start = Instant::now();
+        while !pidfile.exists() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(JOB.is_running());
+        assert_eq!(
+            JOB.run(&mut sh("true"), Duration::from_secs(1))
+                .unwrap_err(),
+            "already running"
+        );
+        JOB.stop();
+        assert_eq!(t.join().unwrap().unwrap_err(), "stopped");
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(!JOB.is_running());
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: signal 0 only checks whether the process exists.
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        assert!(!alive, "grandchild still running");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_job_runs_again_after_it_finishes() {
+        let job = Job::new();
+        let o = job.run(&mut sh("echo hi"), Duration::from_secs(5)).unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "hi");
+        let o = job.run(&mut sh("exit 2"), Duration::from_secs(5)).unwrap();
+        assert_eq!(o.status.code(), Some(2));
+    }
 
     fn sh(script: &str) -> Command {
         let mut c = Command::new("sh");

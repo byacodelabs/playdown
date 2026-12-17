@@ -663,6 +663,10 @@ pub fn run() {
             meter_bridge::agent_meters,
             voice::voice_status,
             voice::voice_transcribe,
+            voice::voice_install_cli,
+            voice::voice_download_model,
+            voice::voice_download_progress,
+            voice::voice_setup_stop,
             is_dir,
             read_file,
             write_file,
@@ -729,6 +733,7 @@ pub fn run() {
             // ours).
             if let tauri::RunEvent::Exit = event {
                 remote::shutdown(&app.state::<remote::Companion>());
+                voice::shutdown();
                 if let Some(f) = app.try_state::<std::sync::Arc<server_fs::ServerFs>>() {
                     f.shutdown();
                 }

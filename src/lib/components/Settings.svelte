@@ -18,15 +18,13 @@
     cli: string | null;
     models: string[];
     models_dir: string;
+    installing: boolean;
+    downloading: boolean;
+    brew: boolean;
   }
   let voiceInfo = $state<VoiceStatus | null>(null);
-  let voiceCopied = $state("");
   const IS_MAC_UI = typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac");
-  const MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
-  const VOICE_CMDS = {
-    install: "brew install whisper.cpp",
-    model: `curl -L --create-dirs -o ~/.playdown/models/ggml-large-v3-turbo-q5_0.bin ${MODEL_URL}`,
-  };
+  const TURBO = "ggml-large-v3-turbo-q5_0.bin";
   const LANGS = [
     ["auto", "Auto"],
     ["id", "Indonesian"],
@@ -50,11 +48,78 @@
     void settings.setVoice({ enabled: !!model, model });
   }
 
-  function copyVoice(key: keyof typeof VOICE_CMDS) {
-    void copyText(VOICE_CMDS[key]);
-    voiceCopied = key;
-    setTimeout(() => (voiceCopied = ""), 1600);
+  // ---- voice setup: Install (brew) and Download (model), run by Playdown --
+  let installBusy = $state(false);
+  let downloadBusy = $state(false);
+  let voiceError = $state<{ install?: string; download?: string }>({});
+  let progress = $state<{ done: number; total: number } | null>(null);
+  // Also true when Settings was reopened while a job still runs.
+  const voiceInstalling = $derived(installBusy || !!voiceInfo?.installing);
+  const voiceDownloading = $derived(downloadBusy || !!voiceInfo?.downloading);
+  const mb = (b: number) => Math.round(b / 1e6);
+
+  $effect(() => {
+    if (!voiceInstalling && !voiceDownloading) return;
+    const t = setInterval(async () => {
+      if (voiceDownloading) {
+        progress = await invoke<{ done: number; total: number }>("voice_download_progress").catch(() => progress);
+      }
+      // Reopened mid-way: no call of this view waits for the job, so follow
+      // it through the status until it ends.
+      if ((voiceInfo?.installing && !installBusy) || (voiceInfo?.downloading && !downloadBusy)) await loadVoice();
+    }, 700);
+    return () => clearInterval(t);
+  });
+
+  /** Both parts in place after a setup click: turn voice on, say how. */
+  async function afterSetup(okText: string) {
+    await loadVoice();
+    if (voiceInfo?.cli && voiceInfo.models.length) {
+      enableVoice();
+      ui.flash("Voice input is on: hold right Option to talk.", "ok", 5000);
+    } else {
+      ui.flash(okText, "ok", 4000);
+    }
   }
+
+  async function installCli() {
+    installBusy = true;
+    voiceError = { ...voiceError, install: undefined };
+    try {
+      await invoke<string>("voice_install_cli");
+      installBusy = false;
+      await afterSetup("whisper.cpp installed. Now download a model.");
+    } catch (e) {
+      const msg = String(e);
+      if (msg === "stopped") ui.flash("Install stopped.", "ok");
+      else voiceError = { ...voiceError, install: msg };
+      await loadVoice();
+    } finally {
+      installBusy = false;
+    }
+  }
+
+  async function downloadModel() {
+    downloadBusy = true;
+    progress = { done: 0, total: 574_041_195 };
+    voiceError = { ...voiceError, download: undefined };
+    try {
+      const name = await invoke<string>("voice_download_model");
+      await settings.setVoice({ model: name });
+      downloadBusy = false;
+      await afterSetup("Model downloaded and checked. Now install whisper.cpp.");
+    } catch (e) {
+      const msg = String(e);
+      if (msg === "stopped") ui.flash("Download stopped.", "ok");
+      else voiceError = { ...voiceError, download: msg };
+      await loadVoice();
+    } finally {
+      downloadBusy = false;
+      progress = null;
+    }
+  }
+
+  const stopJob = (job: "install" | "download") => void invoke("voice_setup_stop", { job });
 
   const titlebarColors = Object.keys(TITLEBAR_COLORS) as TitlebarColor[];
 
@@ -473,16 +538,26 @@
         </div>
         {#if voiceInfo}
           <div class="setting-row">
-            <span>whisper-cli</span>
+            <span>whisper.cpp {#if voiceInfo.cli}<span class="state-badge ok">Installed</span>{/if}</span>
             {#if voiceInfo.cli}
               <code class="voice-path" title={voiceInfo.cli}>{voiceInfo.cli}</code>
+            {:else if voiceInstalling}
+              <span class="voice-job">
+                <button class="btn-primary busy" disabled>Installing…</button>
+                <button class="link-btn" onclick={() => stopJob("install")}>Stop</button>
+              </span>
             {:else}
-              <button class="btn-secondary" onclick={() => copyVoice("install")}>
-                {voiceCopied === "install" ? "Copied" : "Copy install command"}
-              </button>
+              <button class="btn-primary" disabled={!voiceInfo.brew} onclick={installCli}>Install</button>
             {/if}
           </div>
-          {#if !voiceInfo.cli}<p class="muted small">Not found. Run <code>{VOICE_CMDS.install}</code> in a terminal.</p>{/if}
+          {#if !voiceInfo.cli}
+            <p class="muted small">
+              {#if voiceInstalling}Homebrew is installing whisper.cpp: this takes a few minutes.
+              {:else if voiceInfo.brew}The speech-to-text engine, installed with Homebrew. It runs on this Mac only.
+              {:else}Needs Homebrew: install it from brew.sh, then press Refresh below.{/if}
+            </p>
+          {/if}
+          {#if voiceError.install}<p class="muted small phone-error">{voiceError.install}</p>{/if}
           <div class="setting-row">
             <span>Model</span>
             {#if voiceInfo.models.length}
@@ -494,15 +569,31 @@
                 {#if !voiceInfo.models.includes(settings.voiceModel)}<option value="">Choose…</option>{/if}
                 {#each voiceInfo.models as m (m)}<option value={m}>{m}</option>{/each}
               </select>
+            {:else if voiceDownloading}
+              <span class="voice-job">
+                <span class="muted small">{mb(progress?.done ?? 0)} / {mb(progress?.total ?? 574_041_195)} MB</span>
+                <button class="link-btn" onclick={() => stopJob("download")}>Stop</button>
+              </span>
             {:else}
-              <button class="btn-secondary" onclick={() => copyVoice("model")}>
-                {voiceCopied === "model" ? "Copied" : "Copy download command"}
-              </button>
+              <button class="btn-primary" onclick={downloadModel}>Download (574 MB)</button>
             {/if}
           </div>
-          {#if !voiceInfo.models.length}
-            <p class="muted small">No model in <code>{voiceInfo.models_dir}</code>. The command downloads the recommended one (574 MB).</p>
+          {#if voiceDownloading}
+            <div class="dl-bar" title="Downloading the model">
+              <span style="width: {progress ? Math.min(100, (progress.done / progress.total) * 100) : 0}%"></span>
+            </div>
+            <p class="muted small">Checked against its published checksum when done, then ready to use.</p>
+          {:else if !voiceInfo.models.length}
+            <p class="muted small">
+              Whisper large-v3 turbo, the recommended model, into <code>{voiceInfo.models_dir}</code>. Downloaded once;
+              voice input then works offline.
+            </p>
+          {:else if !voiceInfo.models.includes(TURBO)}
+            <p class="muted small">
+              <button class="link-btn" onclick={downloadModel}>Get the recommended model</button> (574 MB, more accurate).
+            </p>
           {/if}
+          {#if voiceError.download}<p class="muted small phone-error">{voiceError.download}</p>{/if}
           <div class="setting-row">
             <span>Language</span>
             <div class="seg">

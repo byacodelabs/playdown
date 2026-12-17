@@ -6,6 +6,11 @@
 //! reaped if it overruns (proc::run). The audio goes to a private temp file
 //! (whisper-cli 1.9.6 reads stdin but prints nothing for it) that is removed
 //! on every path. Models are only taken from ~/.playdown/models.
+//!
+//! Setup is two buttons in Settings, run only when clicked: "Install" runs
+//! `brew install whisper.cpp`, "Download" fetches the recommended model with
+//! curl and checks its SHA-256 before it is used. Both are stoppable jobs
+//! (proc::Job) that end with the app.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -22,6 +27,20 @@ const TOOL: &str = "whisper-cli";
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 static SEQ: AtomicU64 = AtomicU64::new(0);
+
+static INSTALL: crate::proc::Job = crate::proc::Job::new();
+static DOWNLOAD: crate::proc::Job = crate::proc::Job::new();
+
+/// The model the Download button fetches. Fixed here, never taken from the
+/// page: the URL, size and hash are the ones Hugging Face publishes for it.
+const MODEL_FILE: &str = "ggml-large-v3-turbo-q5_0.bin";
+const MODEL_URL: &str =
+    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
+const MODEL_BYTES: u64 = 574_041_195;
+const MODEL_SHA256: &str = "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2";
+/// brew updates itself first; a slow link can take a while.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(90 * 60);
 
 fn models_dir() -> Option<PathBuf> {
     crate::proc::home().map(|h| h.join(".playdown").join("models"))
@@ -93,6 +112,11 @@ pub struct VoiceStatus {
     /// Model files in the models folder, largest first.
     models: Vec<String>,
     models_dir: String,
+    /// The Install / Download job is running (Settings reopened mid-way).
+    installing: bool,
+    downloading: bool,
+    /// Homebrew was found, so Install can work.
+    brew: bool,
 }
 
 fn list_models(dir: &Path) -> Vec<String> {
@@ -119,6 +143,9 @@ pub async fn voice_status() -> VoiceStatus {
             cli: crate::proc::find_tool(TOOL).map(|p| p.to_string_lossy().into_owned()),
             models: list_models(&dir),
             models_dir: dir.to_string_lossy().into_owned(),
+            installing: INSTALL.is_running(),
+            downloading: DOWNLOAD.is_running(),
+            brew: crate::proc::find_tool("brew").is_some(),
         }
     })
     .await
@@ -126,7 +153,144 @@ pub async fn voice_status() -> VoiceStatus {
         cli: None,
         models: Vec::new(),
         models_dir: String::new(),
+        installing: false,
+        downloading: false,
+        brew: false,
     })
+}
+
+/// Settings > Voice input > Install: `brew install whisper.cpp`.
+/// Ok = the path of whisper-cli.
+#[tauri::command]
+pub async fn voice_install_cli() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        if let Some(p) = crate::proc::find_tool(TOOL) {
+            return Ok(p.to_string_lossy().into_owned());
+        }
+        let brew = crate::proc::find_tool("brew").ok_or(
+            "Homebrew is needed to install whisper.cpp: get it from brew.sh, then try again.",
+        )?;
+        let out = INSTALL.run(
+            Command::new(brew)
+                .args(["install", "whisper.cpp"])
+                .env("HOMEBREW_NO_ENV_HINTS", "1"),
+            INSTALL_TIMEOUT,
+        )?;
+        if !out.status.success() {
+            return Err(last_lines(&crate::proc::failure_text(&out), 4));
+        }
+        crate::proc::find_tool(TOOL)
+            .map(|p| p.to_string_lossy().into_owned())
+            .ok_or_else(|| "brew finished but whisper-cli was not found".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// brew prints pages; the end says what went wrong.
+fn last_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+fn part_path(dir: &Path) -> PathBuf {
+    dir.join(format!("{MODEL_FILE}.part"))
+}
+
+/// Settings > Voice input > Download: the recommended model, into
+/// ~/.playdown/models. Written to a .part file (never listed as a model),
+/// checked against the published SHA-256, then renamed into place.
+/// Ok = the model's file name.
+#[tauri::command]
+pub async fn voice_download_model() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let dir = models_dir().ok_or("no home folder")?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let part = part_path(&dir);
+        let res = download_to(&part, MODEL_URL, MODEL_BYTES, MODEL_SHA256)
+            .and_then(|()| std::fs::rename(&part, dir.join(MODEL_FILE)).map_err(|e| e.to_string()));
+        // A stopped, failed or corrupt download leaves nothing behind.
+        let _ = std::fs::remove_file(&part);
+        res.map(|()| MODEL_FILE.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn download_to(part: &Path, url: &str, bytes: u64, sha256: &str) -> Result<(), String> {
+    let _ = std::fs::remove_file(part);
+    let out = DOWNLOAD.run(
+        // The system's own curl: an older one earlier on a shell's PATH
+        // must not be picked up.
+        Command::new(if cfg!(target_os = "macos") {
+            "/usr/bin/curl"
+        } else {
+            "curl"
+        })
+        .args(["-fL", "--retry", "2", "--retry-delay", "2", "-sS", "-o"])
+        .arg(part)
+        .arg(url),
+        DOWNLOAD_TIMEOUT,
+    )?;
+    if !out.status.success() {
+        return Err(format!(
+            "download failed: {}",
+            last_lines(&crate::proc::failure_text(&out), 2)
+        ));
+    }
+    let size = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+    if size != bytes {
+        return Err(format!("download is {size} bytes, expected {bytes}"));
+    }
+    let sum = crate::proc::run(
+        Command::new(if cfg!(target_os = "macos") {
+            "/usr/bin/shasum"
+        } else {
+            "shasum"
+        })
+        .args(["-a", "256"])
+        .arg(part),
+        Duration::from_secs(120),
+    )?;
+    let got = String::from_utf8_lossy(&sum.stdout);
+    if got.split_whitespace().next() != Some(sha256) {
+        return Err("the downloaded model does not match its published checksum".into());
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct Progress {
+    done: u64,
+    total: u64,
+}
+
+/// Bytes of the model downloaded so far, polled by Settings.
+#[tauri::command]
+pub fn voice_download_progress() -> Progress {
+    let done = models_dir()
+        .and_then(|d| std::fs::metadata(part_path(&d)).ok())
+        .map_or(0, |m| m.len());
+    Progress {
+        done,
+        total: MODEL_BYTES,
+    }
+}
+
+/// Stop the Install ("install") or Download ("download") job.
+#[tauri::command]
+pub fn voice_setup_stop(job: String) {
+    match job.as_str() {
+        "install" => INSTALL.stop(),
+        "download" => DOWNLOAD.stop(),
+        _ => {}
+    }
+}
+
+/// On quit: no brew or curl keeps running behind the app.
+pub fn shutdown() {
+    INSTALL.stop();
+    DOWNLOAD.stop();
 }
 
 /// Removes the temp audio file however the call ends.
@@ -243,6 +407,55 @@ pub async fn voice_transcribe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_lines_keeps_the_end_of_a_long_log() {
+        let log = "==> Fetching\n\nline 1\nline 2\nError: no space left\n";
+        assert_eq!(last_lines(log, 2), "line 2\nError: no space left");
+        assert_eq!(last_lines("one", 4), "one");
+        assert_eq!(last_lines("", 4), "");
+    }
+
+    #[test]
+    fn download_checks_size_and_checksum() {
+        let dir = std::env::temp_dir().join(format!("pd-dl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("model.src");
+        std::fs::write(&src, b"hello model").unwrap();
+        let url = format!("file://{}", src.display());
+        let out = Command::new("shasum")
+            .args(["-a", "256"])
+            .arg(&src)
+            .output()
+            .unwrap();
+        let real = String::from_utf8_lossy(&out.stdout)
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        let wrong = "0".repeat(64);
+        let part = dir.join("model.part");
+
+        assert_eq!(download_to(&part, &url, 11, &real), Ok(()));
+        let err = download_to(&part, &url, 11, &wrong).unwrap_err();
+        assert!(err.contains("checksum"), "{err}");
+        let err = download_to(&part, &url, 12, &real).unwrap_err();
+        assert!(err.contains("expected 12"), "{err}");
+        let missing = format!("file://{}", dir.join("nope").display());
+        let err = download_to(&part, &missing, 11, &real).unwrap_err();
+        assert!(err.starts_with("download failed"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_partial_download_is_never_listed_as_a_model() {
+        let dir = std::env::temp_dir().join(format!("pd-part-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = part_path(&dir);
+        std::fs::write(&part, vec![0u8; (MIN_MODEL + 1) as usize]).unwrap();
+        assert!(list_models(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn wav(secs: f32, rate: u32, channels: u16, bits: u16) -> Vec<u8> {
         let n = (secs * rate as f32) as usize * channels as usize;

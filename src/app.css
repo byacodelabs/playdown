@@ -3122,6 +3122,25 @@ button.busy::before {
   font-weight: 600;
   color: var(--text-faint);
 }
+.voice-job {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+/* Model download progress (Settings > Voice input). */
+.dl-bar {
+  height: 4px;
+  margin: 2px 0 4px;
+  border-radius: 2px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+.dl-bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.6s ease;
+}
 .agent-who {
   display: flex;
   flex-direction: column;
