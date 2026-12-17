@@ -86,6 +86,9 @@ class Settings {
   agentCommand = $state("claude");
   /** CPU and memory chip in the status bar. Off by default: it polls. */
   metersChip = $state(false);
+  /** Codex plan limits in Meters: read from its session files, so it is
+   *  off until the user connects it in Settings. */
+  codexMeter = $state(false);
   /** Meters panel in the side slot (annotate wins, then meters, then outline). */
   /** Voice input (macOS): hold right Option to talk. Needs whisper-cli. */
   voiceEnabled = $state(false);
@@ -148,6 +151,8 @@ class Settings {
       if (typeof agentCommand === "string" && agentCommand.trim()) this.agentCommand = agentCommand;
       const metersChip = await store.get<boolean>("metersChip");
       if (typeof metersChip === "boolean") this.metersChip = metersChip;
+      const codexMeter = await store.get<boolean>("codexMeter");
+      if (typeof codexMeter === "boolean") this.codexMeter = codexMeter;
       const voiceEnabled = await store.get<boolean>("voiceEnabled");
       if (typeof voiceEnabled === "boolean") this.voiceEnabled = voiceEnabled;
       const voiceModel = await store.get<string>("voiceModel");
@@ -295,6 +300,11 @@ class Settings {
   async setMetersChip(v: boolean) {
     this.metersChip = v;
     await this.persist("metersChip", v);
+  }
+
+  async setCodexMeter(v: boolean) {
+    this.codexMeter = v;
+    await this.persist("codexMeter", v);
   }
 
 

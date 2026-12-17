@@ -3096,6 +3096,38 @@ button.busy::before {
   width: 100%;
   margin-top: 6px;
 }
+.mt-links {
+  display: flex;
+  gap: 10px;
+}
+/* Whose limits these are: the account email and plan. */
+.mt-acct {
+  margin: -2px 0 2px;
+  font-size: 10px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mt-card-sub {
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-faint);
+}
+.agent-who {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.agent-who .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .mt-card-foot {
   display: flex;
   justify-content: space-between;

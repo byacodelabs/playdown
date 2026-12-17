@@ -38,6 +38,9 @@
   let searchOpen = $state(false);
   let paletteOpen = $state(false);
   let settingsOpen = $state(false);
+  $effect(() => {
+    if (ui.settingsTab) settingsOpen = true;
+  });
   let skillsOpen = $state(false);
   let prsOpen = $state(false);
   let unlistenCli: (() => void) | undefined;

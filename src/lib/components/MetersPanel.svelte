@@ -116,8 +116,6 @@
     return projected > 1 ? { text: "may run out", warn: true } : { text: "on track", warn: false };
   }
 
-  const shown = $derived((meters.providers ?? []).filter((p) => p.installed));
-
   function login(p: Provider) {
     if (!p.login_cmd) return;
     if (!settings.terminalOpen) void settings.setTerminalOpen(true);
@@ -125,20 +123,9 @@
     ui.flash(`Log in in the new terminal, then press Refresh in Meters.`, "ok", 4000);
   }
 
-  async function connect(on: boolean) {
-    try {
-      await meters.connectClaude(on);
-      ui.flash(
-        on
-          ? "Connected: Claude Code sessions started from now on report here (settings.json backup kept)."
-          : "Disconnected: your own status line is back.",
-        "ok",
-        4000,
-      );
-    } catch (e) {
-      ui.flash(String(e));
-    }
-  }
+  /** Accounts are connected in Settings, so there is one place to manage them. */
+  const manage = () => (ui.settingsTab = "terminal");
+  const who = (p: Provider) => [p.account, p.plan && planName(p.plan)].filter(Boolean).join(" · ");
 
   // ---- terminals and sessions ------------------------------------------
   const termRows = $derived.by(() => {
@@ -165,6 +152,7 @@
     return out.sort((a, b) => (b.list[0].last_activity ?? 0) - (a.list[0].last_activity ?? 0));
   });
   const IDLE_SECS = 600;
+  const planName = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
   const baseName = (p: string) => p.split(/[/\\]/).filter(Boolean).pop() ?? p;
   const shortModel = (m: string | null) => (m ? m.replace(/^claude-/, "") : "model n/a");
   const limitName = (kind: string) =>
@@ -245,95 +233,81 @@
   {/if}
 
   <div class="mt-section mt-section-row">
-    <span>Plan limits</span>
-    <button class="mt-link" onclick={() => void meters.loadProviders()} disabled={meters.providersBusy}>
-      {meters.providersBusy ? "Checking…" : "Refresh"}
-    </button>
+    <span>Accounts</span>
+    <span class="mt-links">
+      <button class="mt-link" onclick={() => void meters.loadProviders()} disabled={meters.providersBusy}>
+        {meters.providersBusy ? "Checking…" : "Refresh"}
+      </button>
+      <button class="mt-link" onclick={manage}>Manage</button>
+    </span>
   </div>
   {#if !meters.providers}
     <div class="mt-note">Checking your agents…</div>
-  {:else if !shown.length}
-    <div class="mt-note">No coding agent found (Claude Code, Codex or opencode).</div>
+  {:else if !meters.accounts.length}
+    <div class="mt-note">
+      No account connected. Connect Claude Code or Codex in Settings to see its plan limits and terminals here.
+    </div>
+    <button class="btn-primary mt-cta" onclick={manage}>Connect in Settings</button>
   {/if}
-  {#each shown as p (p.id)}
+  <!-- One card per connected account: its plan limits, then the terminals
+       that report to it. -->
+  {#each meters.accounts as p (p.id)}
+    {@const rows = p.id === "claude" ? claudeRows : codexRows}
+    {@const live = p.id === "claude" ? claudePlan != null : meters.codex != null}
+    {@const label = who(p)}
     <div class="mt-card">
       <div class="mt-card-head">
         <span class="mt-prov">{p.name}</span>
-        {#if p.limits === "none"}
-          <span class="mt-badge">Not available</span>
-        {:else if p.logged_in === false}
+        {#if p.logged_in === false}
           <span class="mt-badge warn">Not logged in</span>
-        {:else if p.id === "claude" && !p.connected}
-          <span class="mt-badge">Not connected</span>
-        {:else if (p.id === "claude" && claudePlan) || (p.id === "codex" && meters.codex)}
+        {:else if live}
           <span class="mt-badge live"><span class="mt-dot"></span>Live</span>
         {:else}
           <span class="mt-badge">Waiting</span>
         {/if}
       </div>
-      {#if p.limits === "none"}
-        <div class="mt-note">{p.note}</div>
-      {:else if p.logged_in === false}
-        <div class="mt-note">Log in to {p.name} first, then its plan limits can show here.</div>
+      {#if label}<div class="mt-acct" title={label}>{label}</div>{/if}
+      {#if p.logged_in === false}
+        <div class="mt-note">Log in to {p.name} again, then its plan limits show here.</div>
         {#if p.login_cmd}
           <button class="btn-primary mt-cta" onclick={() => login(p)}>Log in to {p.name}</button>
-        {:else}
-          <div class="mt-note">Run <code>codex login</code> in a terminal.</div>
-        {/if}
-      {:else if p.id === "claude"}
-        {#if !p.connected}
-          <div class="mt-note">
-            Claude Code reports its limits only to its status line. Connect adds Playdown's meter in front of
-            yours in <code>~/.claude/settings.json</code> (a backup is kept; Disconnect puts it back).
-          </div>
-          <button
-            class="btn-primary mt-cta"
-            class:busy={meters.providersBusy}
-            disabled={meters.providersBusy}
-            onclick={() => connect(true)}
-          >
-            {meters.providersBusy ? "Connecting…" : "Connect Claude Code"}
-          </button>
-        {:else}
-          {#each claudeRows as w (w.name)}{@render windowRow(w)}{/each}
-          {#if !claudeRows.length}
-            <div class="mt-note">Connected. Limits show after the next Claude Code reply in a Playdown terminal.</div>
-          {/if}
-          <div class="mt-card-foot">
-            {#if claudePlan}<span>reported {age(claudePlan.updated_at, now)} ago</span>{:else}<span></span>{/if}
-            <button class="mt-link" disabled={meters.providersBusy} onclick={() => connect(false)}>Disconnect</button>
-          </div>
         {/if}
       {:else}
-        {#each codexRows as w (w.name)}{@render windowRow(w)}{/each}
-        {#if meters.codex}
-          <div class="mt-card-foot"><span>from Codex's last session, {age(meters.codex.updated_at, now)} ago</span></div>
-        {:else}
-          <div class="mt-note">Read from Codex's session files: shows after your next Codex session.</div>
+        {#each rows as w (w.name)}{@render windowRow(w)}{/each}
+        {#if !rows.length}
+          <div class="mt-note">
+            {p.id === "claude"
+              ? "Limits show after the next Claude Code reply in a Playdown terminal."
+              : "Read from Codex's session files: shows after your next Codex session."}
+          </div>
         {/if}
+      {/if}
+      {#if p.id === "claude" && claudePlan}
+        <div class="mt-card-foot"><span>reported {age(claudePlan.updated_at, now)} ago</span></div>
+      {:else if p.id === "codex" && meters.codex}
+        <div class="mt-card-foot"><span>from Codex's last session, {age(meters.codex.updated_at, now)} ago</span></div>
+      {/if}
+      {#if p.id === "claude" && termRows.length}
+        <div class="mt-card-sub">Terminals</div>
+        {#each termRows as { m, name } (m.id)}
+          {@const share = m.context_used != null && m.context_size ? m.context_used / m.context_size : null}
+          <div class="mt-item">
+            <div class="mt-item-top">
+              <span class="mt-item-name" title={name}>{name}</span>
+              <span class="mt-chip">{shortModel(m.model)}</span>
+            </div>
+            <div class="mt-meter thin h-{health(share)}" title="Context window used">
+              <span class="mt-meter-fill" style="width: {clamp01(share) * 100}%"></span>
+            </div>
+            <div class="mt-item-foot">
+              <span>context {tokens(m.context_used)} / {tokens(m.context_size)}</span>
+              {#if m.cost_usd != null}<span title="Estimate">${m.cost_usd.toFixed(2)}</span>{/if}
+            </div>
+          </div>
+        {/each}
       {/if}
     </div>
   {/each}
-
-  {#if termRows.length}
-    <div class="mt-section">Terminals</div>
-    {#each termRows as { m, name } (m.id)}
-      {@const share = m.context_used != null && m.context_size ? m.context_used / m.context_size : null}
-      <div class="mt-item">
-        <div class="mt-item-top">
-          <span class="mt-item-name" title={name}>{name}</span>
-          <span class="mt-chip">{shortModel(m.model)}</span>
-        </div>
-        <div class="mt-meter thin h-{health(share)}" title="Context window used">
-          <span class="mt-meter-fill" style="width: {clamp01(share) * 100}%"></span>
-        </div>
-        <div class="mt-item-foot">
-          <span>context {tokens(m.context_used)} / {tokens(m.context_size)}</span>
-          {#if m.cost_usd != null}<span title="Estimate">${m.cost_usd.toFixed(2)}</span>{/if}
-        </div>
-      </div>
-    {/each}
-  {/if}
 
   <div class="mt-section">Sessions <span class="mt-sub">Claude Code, last 6 h</span></div>
   {#if !meters.agentsAt}

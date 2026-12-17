@@ -38,6 +38,9 @@ class UI {
   compareLeft = $state<string | null>(null);
   /** Transient toast (errors, confirmations). */
   notice = $state<{ text: string; kind: "error" | "ok" } | null>(null);
+  /** Settings tab asked for from elsewhere (the Meters view's "Connect in
+   *  Settings"); App opens Settings, which takes it and clears it. */
+  settingsTab = $state<string | null>(null);
   private noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
   flash(text: string, kind: "error" | "ok" = "error", ms = 4000) {

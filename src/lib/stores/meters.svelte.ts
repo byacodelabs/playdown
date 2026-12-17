@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { terminal } from "./terminal.svelte";
 import { workspace } from "./workspace.svelte";
+import { settings } from "./settings.svelte";
 import { splitRemote } from "../tauri/fs";
 
 export interface SysSample {
@@ -46,15 +47,20 @@ export interface TermMeter {
 
 /** An agent and how Playdown can show its plan limits (agent_setup.rs). */
 export interface Provider {
-  id: "claude" | "codex" | "opencode";
+  id: "claude" | "codex";
   name: string;
   installed: boolean;
   logged_in: boolean | null;
+  /** Who is signed in, when the agent says (Claude Code: the email). */
+  account: string | null;
+  /** Plan or sign-in kind: "max", "team", "ChatGPT", "API key". */
+  plan: string | null;
   login_cmd: string | null;
-  /** "bridge" = needs Connect, "auto" = read from its files, "none". */
-  limits: "bridge" | "auto" | "none";
+  /** "bridge" = Connect edits the agent's settings, "auto" = read from its
+   *  files once the Playdown setting is on. */
+  limits: "bridge" | "auto";
+  /** Claude Code's status line goes through pd-meter (Codex: see isConnected). */
   connected: boolean;
-  note: string | null;
 }
 
 export interface CodexWindow {
@@ -155,6 +161,29 @@ class Meters {
     }
   }
 
+  /** Codex needs nothing installed: connecting turns the reading of its
+   *  session files on, after checking that it is signed in. */
+  async connectCodex(on: boolean) {
+    if (on) {
+      await this.loadProviders();
+      const p = this.providers?.find((x) => x.id === "codex");
+      if (!p?.installed) throw new Error("Codex is not installed");
+      if (p.logged_in === false) throw new Error("Codex is not logged in: log in first");
+    } else {
+      this.codex = null;
+    }
+    await settings.setCodexMeter(on);
+  }
+
+  isConnected(p: Provider): boolean {
+    return p.id === "claude" ? p.connected : settings.codexMeter;
+  }
+
+  /** Installed agents whose account is connected, in a fixed order. */
+  get accounts(): Provider[] {
+    return (this.providers ?? []).filter((p) => p.installed && this.isConnected(p));
+  }
+
   private sysLeases = 0;
   private sysTimer: ReturnType<typeof setInterval> | undefined;
   private sysWarmup: ReturnType<typeof setTimeout> | undefined;
@@ -229,7 +258,7 @@ class Meters {
     const ids = terminal.sessions.filter((s) => !s.server).map((s) => s.id);
     this.agentBusy = true;
     try {
-      const codexOn = this.providers?.some((p) => p.id === "codex" && p.installed) ?? false;
+      const codexOn = settings.codexMeter;
       const [agents, termMeters, codex] = await Promise.all([
         cwds.length ? invoke<AgentSession[]>("agent_usage", { cwds }) : Promise.resolve([]),
         ids.length ? invoke<TermMeter[]>("agent_meters", { ids }) : Promise.resolve([]),

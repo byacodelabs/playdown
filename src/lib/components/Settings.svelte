@@ -10,6 +10,8 @@
   import { zoomIn, zoomOut, zoomReset } from "../tauri/zoom";
   import { invoke } from "@tauri-apps/api/core";
   import { ui } from "../stores/ui.svelte";
+  import { meters, type Provider } from "../stores/meters.svelte";
+  import { terminal } from "../stores/terminal.svelte";
   import type { TitlebarColor } from "../types";
 
   interface VoiceStatus {
@@ -92,11 +94,56 @@
     { id: "remote", label: "Remote" },
     { id: "shortcuts", label: "Shortcuts" },
   ];
-  let tab = $state<Tab>("general");
+  // Opened at a tab from elsewhere (Meters' "Connect in Settings")?
+  const asked = TABS.find((t) => t.id === ui.settingsTab)?.id;
+  let tab = $state<Tab>(asked ?? "general");
+  ui.settingsTab = null;
 
   $effect(() => {
-    if (tab === "terminal") void loadVoice();
+    if (tab !== "terminal") return;
+    void loadVoice();
+    // Runs the agents' status commands: only when this tab is shown.
+    if (!meters.providers) void meters.loadProviders();
   });
+
+  // ---- agent accounts (plan limits in Meters) ------------------------------
+  const agentList = $derived((meters.providers ?? []).filter((p) => p.installed));
+  let agentBusy = $state<string | null>(null);
+  const planName = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+  function agentWho(p: Provider): string {
+    if (p.logged_in === false) return "Not logged in";
+    const parts = [p.account, p.plan && planName(p.plan)].filter(Boolean);
+    return parts.length ? parts.join(" · ") : p.logged_in ? "Logged in" : "";
+  }
+
+  async function connectAgent(p: Provider, on: boolean) {
+    agentBusy = p.id;
+    try {
+      if (p.id === "claude") await meters.connectClaude(on);
+      else await meters.connectCodex(on);
+      const msg = on
+        ? p.id === "claude"
+          ? "Claude Code connected: sessions started from now on show their plan limits in Meters (settings.json backup kept)."
+          : "Codex connected: its plan limits show in Meters."
+        : p.id === "claude"
+          ? "Claude Code disconnected: your own status line is back."
+          : "Codex disconnected.";
+      ui.flash(msg, "ok", 4500);
+    } catch (e) {
+      ui.flash(e instanceof Error ? e.message : String(e));
+    } finally {
+      agentBusy = null;
+    }
+  }
+
+  function loginAgent(p: Provider) {
+    if (!p.login_cmd) return;
+    if (!settings.terminalOpen) void settings.setTerminalOpen(true);
+    terminal.create(p.login_cmd, true);
+    ui.flash(`Log in to ${p.name} in the new terminal, then connect it here.`, "ok", 5000);
+    onClose();
+  }
 
   // Companions attached to the bridge (playdown-remote and friends), polled
   // while the Remote tab is open so the list reflects reality.
@@ -355,8 +402,56 @@
         </div>
       </div>
       <p class="muted small">
-        The rest (CPU and memory gauges, agent tokens, plan limits with one-click Connect) is in the sidebar's
-        Meters view. Read only while shown, never stored, never sent anywhere.
+        The rest (CPU and memory gauges, and the plan limits and terminals of the accounts connected below) is in
+        the sidebar's Meters view. Read only while shown, never stored, never sent anywhere.
+      </p>
+    </section>
+
+    <section>
+      <h3>Agent accounts</h3>
+      <p class="muted small">Connect an account to see its plan limits, and the terminals that use it, in Meters.</p>
+      {#if !meters.providers}
+        <p class="muted small">Checking your agents…</p>
+      {:else if !agentList.length}
+        <p class="muted small">No Claude Code or Codex found on this computer.</p>
+      {/if}
+      {#each agentList as p (p.id)}
+        {@const on = meters.isConnected(p)}
+        {@const busy = agentBusy === p.id}
+        <div class="setting-row">
+          <span class="agent-who">
+            <span>{p.name}{#if on}<span class="state-badge ok">Connected</span>{/if}</span>
+            {#if agentWho(p)}<span class="muted small" title={agentWho(p)}>{agentWho(p)}</span>{/if}
+          </span>
+          {#if on}
+            <button class="btn-secondary" class:busy disabled={busy} onclick={() => connectAgent(p, false)}>
+              {busy ? "Disconnecting…" : "Disconnect"}
+            </button>
+          {:else if p.logged_in === false}
+            {#if p.login_cmd}
+              <button class="btn-primary" onclick={() => loginAgent(p)}>Log in</button>
+            {:else}
+              <span class="muted small">Run <code>codex login</code></span>
+            {/if}
+          {:else}
+            <button
+              class="btn-primary"
+              class:busy
+              disabled={busy || meters.providersBusy}
+              onclick={() => connectAgent(p, true)}
+            >
+              {busy ? "Connecting…" : "Connect"}
+            </button>
+          {/if}
+        </div>
+      {/each}
+      <p class="muted small">
+        Claude Code: Connect adds Playdown's meter in front of your status line in <code>~/.claude/settings.json</code>
+        (a backup is kept; Disconnect puts it back). Codex: nothing is installed, its own session files are read while
+        Meters is shown. opencode keeps no plan limits, so it is not listed.
+        <button class="link-btn" class:busy={meters.providersBusy} disabled={meters.providersBusy} onclick={() => meters.loadProviders()}>
+          {meters.providersBusy ? "Checking…" : "Check again"}
+        </button>
       </p>
     </section>
 

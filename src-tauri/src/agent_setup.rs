@@ -9,13 +9,17 @@
 //!   own status line back.
 //! - Codex writes its plan limits into its session files
 //!   (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl, `token_count` events), so
-//!   nothing is installed: the newest file is read.
-//! - opencode keeps no plan limits anywhere Playdown could read; getting them
-//!   would mean calling the providers with the user's login tokens, which
-//!   Playdown does not do.
+//!   nothing is installed: "Connect" is a Playdown setting, and the newest
+//!   file is read only once it is on.
+//! - opencode is left out: it keeps no plan limits anywhere Playdown could
+//!   read, and getting them would mean calling the providers with the user's
+//!   login tokens, which Playdown does not do.
 //!
 //! Login checks run the agent's own status command (`claude auth status`,
-//! `codex login status`); only "logged in or not" is kept from the answer.
+//! `codex login status`). Kept from the answer: logged in or not, and, so the
+//! Meters view can say whose limits it shows, Claude Code's account email and
+//! plan name and the way Codex is signed in (ChatGPT or API key). Nothing
+//! else, and none of it is stored or sent anywhere.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -31,17 +35,21 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct Provider {
     pub id: &'static str,
     pub name: &'static str,
-    /// The agent's command was found (or, for opencode, its data folder).
+    /// The agent's command (or, for Codex, its data folder) was found.
     pub installed: bool,
     /// None = could not tell.
     pub logged_in: Option<bool>,
+    /// Who is signed in, when the agent says (Claude Code: the email).
+    pub account: Option<String>,
+    /// The plan or sign-in kind ("max", "team", "ChatGPT", "API key").
+    pub plan: Option<String>,
     /// The command that logs in, run in a terminal by the UI.
     pub login_cmd: Option<&'static str>,
-    /// "bridge" (needs Connect), "auto" (read from its files) or "none".
+    /// "bridge" (Connect edits the agent's settings) or "auto" (read from
+    /// its files once the Playdown setting is on).
     pub limits: &'static str,
     /// Claude Code: the status line already goes through pd-meter.
     pub connected: bool,
-    pub note: Option<String>,
 }
 
 /// Run an agent's status command with its own folder first on PATH: an npm
@@ -61,10 +69,68 @@ fn status_run(tool: &Path, args: &[&str]) -> Option<std::process::Output> {
     crate::proc::run(&mut cmd, STATUS_TIMEOUT).ok()
 }
 
-fn claude_logged_in(tool: &Path) -> Option<bool> {
-    let out = status_run(tool, &["auth", "status", "--json"])?;
-    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
-    v.get("loggedIn").and_then(Value::as_bool)
+struct Login {
+    logged_in: Option<bool>,
+    account: Option<String>,
+    plan: Option<String>,
+}
+
+fn claude_login(tool: &Path) -> Login {
+    let v: Option<Value> = status_run(tool, &["auth", "status", "--json"])
+        .and_then(|out| serde_json::from_slice(&out.stdout).ok());
+    claude_login_from(v.as_ref())
+}
+
+fn claude_login_from(v: Option<&Value>) -> Login {
+    let text = |k: &str| {
+        v.and_then(|v| v.get(k))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let logged_in = v.and_then(|v| v.get("loggedIn")).and_then(Value::as_bool);
+    let signed = logged_in == Some(true);
+    Login {
+        logged_in,
+        account: text("email").filter(|_| signed),
+        plan: text("subscriptionType").filter(|_| signed),
+    }
+}
+
+/// `codex login status` exits 0 when signed in and says how ("Logged in
+/// using ChatGPT", "... using an API key - sk-..."). Only the kind is kept:
+/// the key's visible start is never copied.
+fn codex_login(tool: &Path) -> Login {
+    let Some(out) = status_run(tool, &["login", "status"]) else {
+        return Login {
+            logged_in: None,
+            account: None,
+            plan: None,
+        };
+    };
+    let said = format!(
+        "{} {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    codex_login_from(out.status.success(), &said)
+}
+
+fn codex_login_from(ok: bool, said: &str) -> Login {
+    let plan = if !ok {
+        None
+    } else if said.contains("ChatGPT") {
+        Some("ChatGPT".to_owned())
+    } else if said.contains("API key") {
+        Some("API key".to_owned())
+    } else {
+        None
+    };
+    Login {
+        logged_in: Some(ok),
+        account: None,
+        plan,
+    }
 }
 
 fn codex_home() -> Option<PathBuf> {
@@ -104,46 +170,46 @@ fn providers() -> Vec<Provider> {
     let claude = crate::proc::find_tool("claude");
     let codex = crate::proc::find_tool("codex");
     let codex_dir = codex_home().filter(|d| d.is_dir());
-    let opencode_dir = crate::proc::home()
-        .map(|h| h.join(".local/share/opencode"))
-        .filter(|d| d.is_dir());
+    let cl = match claude.as_deref() {
+        Some(t) => claude_login(t),
+        None => Login {
+            logged_in: None,
+            account: None,
+            plan: None,
+        },
+    };
+    let cx = match codex.as_deref() {
+        Some(t) => codex_login(t),
+        // No command to ask (installed elsewhere): its login file is the
+        // best sign. Only its presence is looked at.
+        None => Login {
+            logged_in: codex_dir.as_ref().map(|d| d.join("auth.json").is_file()),
+            account: None,
+            plan: None,
+        },
+    };
     vec![
         Provider {
             id: "claude",
             name: "Claude Code",
             installed: claude.is_some(),
-            logged_in: claude.as_deref().and_then(claude_logged_in),
+            logged_in: cl.logged_in,
+            account: cl.account,
+            plan: cl.plan,
             login_cmd: Some("claude auth login"),
             limits: "bridge",
             connected: claude_connected(),
-            note: None,
         },
         Provider {
             id: "codex",
             name: "Codex",
             installed: codex.is_some() || codex_dir.is_some(),
-            logged_in: match codex.as_deref() {
-                Some(t) => status_run(t, &["login", "status"]).map(|o| o.status.success()),
-                // No command to ask (installed elsewhere): its login file is
-                // the best sign. Only its presence is looked at.
-                None => codex_dir.as_ref().map(|d| d.join("auth.json").is_file()),
-            },
+            logged_in: cx.logged_in,
+            account: cx.account,
+            plan: cx.plan,
             login_cmd: codex.is_some().then_some("codex login"),
             limits: "auto",
             connected: false,
-            note: None,
-        },
-        Provider {
-            id: "opencode",
-            name: "opencode",
-            installed: crate::proc::find_tool("opencode").is_some() || opencode_dir.is_some(),
-            logged_in: None,
-            login_cmd: None,
-            limits: "none",
-            connected: false,
-            note: Some(
-                "opencode does not record plan limits, so Playdown cannot show them.".into(),
-            ),
         },
     ]
 }
@@ -416,7 +482,7 @@ pub async fn claude_meter_connect(on: bool) -> Result<Vec<Provider>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if on {
             let tool = crate::proc::find_tool("claude").ok_or("Claude Code is not installed")?;
-            if claude_logged_in(&tool) == Some(false) {
+            if claude_login(&tool).logged_in == Some(false) {
                 return Err("Claude Code is not logged in: log in first".into());
             }
         }
@@ -642,6 +708,42 @@ mod tests {
     }
 
     #[test]
+    fn claude_login_keeps_only_account_and_plan() {
+        let v: Value = serde_json::from_str(
+            r#"{"loggedIn": true, "email": "me@example.com", "orgId": "o-1",
+                "subscriptionType": "max", "storedLoginOrganizationUuid": "u-1"}"#,
+        )
+        .unwrap();
+        let l = claude_login_from(Some(&v));
+        assert_eq!(l.logged_in, Some(true));
+        assert_eq!(l.account.as_deref(), Some("me@example.com"));
+        assert_eq!(l.plan.as_deref(), Some("max"));
+
+        // Signed out: whatever else the answer holds is not shown.
+        let v: Value =
+            serde_json::from_str(r#"{"loggedIn": false, "email": "old@example.com"}"#).unwrap();
+        let l = claude_login_from(Some(&v));
+        assert_eq!((l.logged_in, l.account, l.plan), (Some(false), None, None));
+
+        let l = claude_login_from(None);
+        assert_eq!(l.logged_in, None);
+    }
+
+    #[test]
+    fn codex_login_keeps_the_kind_never_the_key() {
+        let l = codex_login_from(true, "Logged in using ChatGPT\n");
+        assert_eq!(
+            (l.logged_in, l.plan.as_deref()),
+            (Some(true), Some("ChatGPT"))
+        );
+        let l = codex_login_from(true, "Logged in using an API key - sk-proj-abcd***\n");
+        assert_eq!(l.plan.as_deref(), Some("API key"));
+        assert!(l.account.is_none());
+        let l = codex_login_from(false, "Not logged in\n");
+        assert_eq!((l.logged_in, l.plan), (Some(false), None));
+    }
+
+    #[test]
     fn strings_with_braces_do_not_confuse_the_scan() {
         let text = "{\"note\": \"a } and \\\" { \", \"statusLine\": {\"command\": \"echo '}'\"}, \"z\": [1, {\"y\": \"]\"}]}";
         let out = edited(text, SCRIPT_PATH, true).unwrap().unwrap();
@@ -676,5 +778,3 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
-
-
