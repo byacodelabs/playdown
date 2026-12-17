@@ -80,11 +80,38 @@
       : { background: "#ffffff", foreground: "#1f2328", cursor: "#0969da", selectionBackground: "#b6d3f5" };
   }
 
+  // A remote device sized the PTY to its screen: this window leaves the PTY
+  // alone (no resize, no input) until "Take back here" is pressed.
+  const held = $derived(!!terminal.remoteHeld[id]);
+
+  function sendSize() {
+    if (!held) void invoke("term_resize", { id, cols: term.cols, rows: term.rows });
+  }
+
+  function takeBack() {
+    delete terminal.remoteHeld[id];
+    if (!term) return;
+    void invoke("term_resize", { id, cols: term.cols, rows: term.rows });
+    term.scrollToBottom();
+    term.focus();
+  }
+
+  let wasHeld = false;
+  $effect(() => {
+    if (!ready || !term) return;
+    term.options.disableStdin = held;
+    if (held) term.blur();
+    // The device let go (moved to another terminal, or left): the PTY goes
+    // back to this window's size.
+    else if (wasHeld && visible) sendSize();
+    wasHeld = held;
+  });
+
   function doFit() {
     if (!fit || !term || el.clientWidth === 0 || el.clientHeight === 0) return;
     try {
       fit.fit();
-      void invoke("term_resize", { id, cols: term.cols, rows: term.rows });
+      sendSize();
       term.scrollToBottom();
     } catch {
       /* ignore fit before layout settles */
@@ -295,7 +322,7 @@
         const now = Date.now();
         if (now - lastAssert > 2000) {
           lastAssert = now;
-          void invoke("term_resize", { id, cols: term.cols, rows: term.rows });
+          sendSize();
         }
       }
       void invoke("term_write", { id, data: d });
@@ -323,7 +350,7 @@
     // here — focusing to select/read history must not jump the viewport.
     // Same-size resizes are no-op ioctls, so this is free in the common case.
     const reclaim = () => {
-      if (term && visible) void invoke("term_resize", { id, cols: term.cols, rows: term.rows });
+      if (term && visible) sendSize();
     };
     term.textarea?.addEventListener("focus", reclaim);
     // Also on app focus — returning to the laptop without re-focusing the
@@ -442,4 +469,15 @@
   style={layout}
   bind:this={el}
   onpointerdown={() => terminal.setActive(id)}
-></div>
+>
+  {#if held}
+    <div class="remote-cover">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="6" y="2" width="12" height="20" rx="2.5" /><path d="M11 18h2" />
+      </svg>
+      <div class="remote-cover-title">In use on another device</div>
+      <div class="remote-cover-sub">A remote device is driving this terminal, so it is sized to that screen.</div>
+      <button class="btn-primary" onclick={takeBack}>Take back here</button>
+    </div>
+  {/if}
+</div>

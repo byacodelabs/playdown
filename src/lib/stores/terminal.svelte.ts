@@ -62,6 +62,9 @@ class TerminalStore {
   /** Ask the active <TerminalView> to paste text (bracketed paste via xterm,
    *  so multi-line prompts don't auto-execute in the shell). */
   pasteReq = $state<{ seq: number; text: string } | null>(null);
+  /** Terminals a remote device (playdown-remote) has sized to its screen:
+   *  the window covers them until taken back. */
+  remoteHeld = $state<Record<string, boolean>>({});
 
   requestPaste(text: string) {
     this.pasteReq = { seq: (this.pasteReq?.seq ?? 0) + 1, text };
@@ -430,6 +433,12 @@ void listen<{ agent: boolean }>("bridge://open", (e) => {
   if (getCurrentWebviewWindow().label !== "main") return;
   settings.setTerminalOpen(true);
   terminal.create(e.payload.agent ? settings.agentCommand || "claude" : undefined);
+});
+void listen<string>("bridge://remote-size", (e) => {
+  if (terminal.sessions.some((s) => s.id === e.payload)) terminal.remoteHeld[e.payload] = true;
+});
+void listen<string>("bridge://remote-release", (e) => {
+  delete terminal.remoteHeld[e.payload];
 });
 void listen<string>("bridge://close", (e) => {
   if (terminal.sessions.some((s) => s.id === e.payload)) terminal.close(e.payload);

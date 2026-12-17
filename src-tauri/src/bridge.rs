@@ -279,6 +279,38 @@ pub fn bridge_stop(hub: State<Hub>) {
     }
 }
 
+/// The terminal a companion's device last sized ("last client wins"). The
+/// window shows an "in use on another device" cover over it until someone
+/// takes it back there; when the device moves to another terminal, stops
+/// viewing, or the companion goes away (any exit path: this is a drop
+/// guard), the cover is lifted.
+struct Held {
+    app: tauri::AppHandle,
+    id: Option<String>,
+}
+
+impl Held {
+    fn sized(&mut self, id: &str) {
+        if self.id.as_deref() != Some(id) {
+            self.release();
+            self.id = Some(id.to_string());
+        }
+        let _ = self.app.emit("bridge://remote-size", id);
+    }
+
+    fn release(&mut self) {
+        if let Some(old) = self.id.take() {
+            let _ = self.app.emit("bridge://remote-release", old);
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 #[cfg(unix)]
 async fn serve_client(
     stream: tokio::net::UnixStream,
@@ -295,6 +327,10 @@ async fn serve_client(
     let mut event_rx = hub.event_tx.subscribe();
     let mut kick_rx = hub.kick_tx.subscribe();
     let b64 = base64::engine::general_purpose::STANDARD;
+    let mut held = Held {
+        app: app.clone(),
+        id: None,
+    };
 
     // Register the connection so Settings can list it (and drop it).
     let client_id = hub.next_client_id.fetch_add(1, Ordering::Relaxed);
@@ -342,6 +378,7 @@ async fn serve_client(
                         if let Some(v) = req["viewers"].as_u64() {
                             let mut cs = hub.clients.lock().unwrap();
                             if let Some(c) = cs.get_mut(&client_id) { c.viewers = v as u32; }
+                            if v == 0 { held.release(); }
                         }
                     }
                     "sessions" => {
@@ -381,6 +418,7 @@ async fn serve_client(
                             (req["id"].as_str(), req["cols"].as_u64(), req["rows"].as_u64())
                         else { continue };
                         let _ = term.resize_pty(id, cols.min(500) as u16, rows.min(300) as u16);
+                        held.sized(id);
                     }
                     // Tab management is a REQUEST to the frontend — sessions
                     // are owned by the UI (xterm lifecycle, tab state), so the

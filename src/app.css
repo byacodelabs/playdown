@@ -2943,3 +2943,31 @@ kbd {
 select.setting-input {
   max-width: 260px;
 }
+
+/* A remote device (playdown-remote) is driving this terminal. */
+.remote-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.remote-cover-title {
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+.remote-cover-sub {
+  max-width: 320px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
