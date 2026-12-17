@@ -3096,6 +3096,11 @@ button.busy::before {
   width: 100%;
   margin-top: 6px;
 }
+.mt-unit {
+  font-family: var(--sans);
+  font-size: 10px;
+  color: var(--text-faint);
+}
 .mt-links {
   display: flex;
   gap: 10px;

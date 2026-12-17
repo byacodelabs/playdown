@@ -176,18 +176,26 @@
   </div>
 {/snippet}
 
+<!-- Shown as what is left, the number that decides whether to keep going.
+     The marker is the time left in the window: a bar shorter than its
+     marker is being used up faster than the window runs out. -->
 {#snippet windowRow(w: WindowRow)}
   {@const h = health(w.used)}
+  {@const left = 1 - clamp01(w.used)}
   {@const gone = elapsed(w.resetsAt, w.windowMinutes, now)}
+  {@const timeLeft = gone == null ? null : 1 - clamp01(gone)}
   {@const o = outlook(w)}
   <div class="mt-win">
     <div class="mt-win-top">
       <span class="mt-win-name">{w.name}</span>
-      <span class="mt-num">{pct(w.used)}</span>
+      <span class="mt-num">{pct(left)} <span class="mt-unit">left</span></span>
     </div>
-    <div class="mt-meter h-{h}" title="{pct(w.used)} used{gone != null ? `, ${pct(gone)} of the window gone (marker)` : ''}">
-      <span class="mt-meter-fill" style="width: {clamp01(w.used) * 100}%"></span>
-      {#if gone != null}<span class="mt-pace" style="left: {gone * 100}%"></span>{/if}
+    <div
+      class="mt-meter h-{h}"
+      title="{pct(left)} left ({pct(w.used)} used){timeLeft != null ? `, ${pct(timeLeft)} of the window left (marker)` : ''}"
+    >
+      <span class="mt-meter-fill" style="width: {left * 100}%"></span>
+      {#if timeLeft != null}<span class="mt-pace" style="left: {timeLeft * 100}%"></span>{/if}
     </div>
     <div class="mt-win-foot">
       <span>{w.resetsAt ? `resets in ${until(w.resetsAt, now)}` : "reset time n/a"}</span>
