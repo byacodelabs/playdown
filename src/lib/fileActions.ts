@@ -204,11 +204,16 @@ export async function deleteEntries(paths: string[]) {
   else if (list.length > 1) ui.flash(`Moved ${list.length} items to Trash`, "ok", 2500);
 }
 
+/** Copy, then say so: a menu item that closes gives no other sign it worked. */
+function copyNoted(text: string, what: string) {
+  void copyText(text).then(() => ui.flash(`${what} copied`, "ok", 1500));
+}
+
 /** Right-click menu for a multi-selection. */
 export function selectionMenuItems(paths: string[]): MenuItem[] {
   const shown = paths.map((p) => splitRemote(p)?.path ?? p);
   return [
-    { label: `Copy ${paths.length} Paths`, action: () => void copyText(shown.join("\n")) },
+    { label: `Copy ${paths.length} Paths`, action: () => copyNoted(shown.join("\n"), `${paths.length} paths`) },
     {
       label: `Delete ${paths.length} Items`,
       danger: true,
@@ -231,8 +236,8 @@ export function nodeMenuItems(node: FileNode): MenuItem[] {
   // On a server: its path there, as a terminal on it would use it.
   const shownPath = splitRemote(node.path)?.path ?? node.path;
   const items: MenuItem[] = [
-    { label: "Copy Path", action: () => void copyText(shownPath) },
-    { label: "Copy Relative Path", action: () => void copyText(workspace.relativeOf(node.path)) },
+    { label: "Copy Path", action: () => copyNoted(shownPath, "Path") },
+    { label: "Copy Relative Path", action: () => copyNoted(workspace.relativeOf(node.path), "Relative path") },
     { label: "Rename…", separator: true, action: () => promptRename(node.path) },
     { label: "New File…", action: () => promptNewEntry(dir, false) },
     { label: "New Folder…", action: () => promptNewEntry(dir, true) },

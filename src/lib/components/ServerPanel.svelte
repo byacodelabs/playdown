@@ -125,7 +125,9 @@
     </label>
     <div class="srv-actions">
       {#if busy}<button class="btn-secondary" onclick={() => servers.cancel()}>Cancel</button>{/if}
-      <button class="btn-primary" onclick={connect} disabled={busy || !host.trim()}>Connect</button>
+      <button class="btn-primary" class:busy onclick={connect} disabled={busy || !host.trim()}>
+        {busy ? "Connecting…" : "Connect"}
+      </button>
     </div>
 
     {#if busy}

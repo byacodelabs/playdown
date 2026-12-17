@@ -9,6 +9,7 @@
   } from "../stores/keymap.svelte";
   import { zoomIn, zoomOut, zoomReset } from "../tauri/zoom";
   import { invoke } from "@tauri-apps/api/core";
+  import { ui } from "../stores/ui.svelte";
   import type { TitlebarColor } from "../types";
 
   interface VoiceStatus {
@@ -55,14 +56,29 @@
 
   const titlebarColors = Object.keys(TITLEBAR_COLORS) as TitlebarColor[];
 
-  let cliStatus = $state("");
-  async function installCli() {
-    cliStatus = "Installing…";
+  // The `playdown` command: where it is installed (null = not installed).
+  let cliPath = $state<string | null>(null);
+  let cliBusy = $state(false);
+  let cliError = $state("");
+  $effect(() => {
+    void invoke<string | null>("cli_status").then((p) => (cliPath = p));
+  });
+  async function cliAction(install: boolean) {
+    cliBusy = true;
+    cliError = "";
     try {
-      const path = await invoke<string>("install_cli");
-      cliStatus = `Installed → ${path}`;
+      if (install) {
+        cliPath = await invoke<string>("install_cli");
+        ui.flash(`Installed: run "playdown ." in any folder.`, "ok", 3000);
+      } else {
+        await invoke("uninstall_cli");
+        cliPath = null;
+        ui.flash("The playdown command was removed.", "ok", 3000);
+      }
     } catch (e) {
-      cliStatus = `Failed: ${e}`;
+      cliError = String(e);
+    } finally {
+      cliBusy = false;
     }
   }
 
@@ -139,14 +155,45 @@
       }
     };
   }
+  let rechecking = $state(false);
   async function recheckCompanion() {
     phoneError = "";
+    rechecking = true;
     try {
       await settings.tryStartCompanion();
       companionInstalled = !settings.companionMissing;
     } catch (e) {
       phoneError = String(e);
+    } finally {
+      rechecking = false;
     }
+  }
+
+  // One click runs the companion's installer (see remote.rs); the command
+  // stays shown underneath for anyone who would rather run it themselves.
+  let installing = $state(false);
+  let installNote = $state("");
+  async function installCompanion() {
+    installing = true;
+    phoneError = "";
+    installNote = "";
+    try {
+      installNote = await invoke<string>("remote_companion_install");
+      companionInstalled = true;
+      if (settings.remoteAccess) await recheckCompanion();
+      ui.flash("playdown-remote is installed.", "ok", 3000);
+    } catch (e) {
+      phoneError = `Install failed: ${e}`;
+    } finally {
+      installing = false;
+    }
+  }
+  /** Which Copy button just copied (its label reads "Copied" briefly). */
+  let copied = $state("");
+  function copyFor(key: string, text: string) {
+    void copyText(text);
+    copied = key;
+    setTimeout(() => copied === key && (copied = ""), 1600);
   }
   async function copyText(text: string) {
     try {
@@ -247,11 +294,25 @@
     <section>
       <h3>Command line</h3>
       <div class="setting-row">
-        <span>Install <code>playdown</code> command</span>
-        <button class="btn-secondary" onclick={installCli}>Install</button>
+        <span>
+          <code>playdown</code> command
+          {#if cliPath}<span class="state-badge ok">Installed</span>{/if}
+        </span>
+        {#if cliPath}
+          <button class="btn-secondary" class:busy={cliBusy} disabled={cliBusy} onclick={() => cliAction(false)}>
+            {cliBusy ? "Removing…" : "Uninstall"}
+          </button>
+        {:else}
+          <button class="btn-primary" class:busy={cliBusy} disabled={cliBusy} onclick={() => cliAction(true)}>
+            {cliBusy ? "Installing…" : "Install"}
+          </button>
+        {/if}
       </div>
-      {#if cliStatus}<p class="muted small">{cliStatus}</p>{/if}
-      <p class="muted small">Then run <code>playdown .</code> in any folder from your terminal.</p>
+      {#if cliError}<p class="muted small phone-error">{cliError}</p>{/if}
+      <p class="muted small">
+        {#if cliPath}At <code>{cliPath}</code>: run <code>playdown .</code> in any folder from your terminal.
+        {:else}Lets you run <code>playdown .</code> in any folder from your terminal.{/if}
+      </p>
     </section>
 
     {/if}
@@ -383,29 +444,41 @@
       {#if phoneError}
         <p class="muted small phone-error">{phoneError}</p>
       {/if}
-      {#if !settings.remoteAccess && !companionInstalled}
+      {#if (!settings.remoteAccess && !companionInstalled) || (settings.remoteAccess && settings.companionMissing)}
         <p class="muted small">
-          Phone access needs the <a href="https://github.com/z-alamsyah/playdown-remote" target="_blank" rel="noreferrer">playdown-remote</a> companion — install it first:
+          {settings.remoteAccess ? "Bridge is on. For phone access" : "Phone access needs"} the
+          <a href="https://github.com/z-alamsyah/playdown-remote" target="_blank" rel="noreferrer">playdown-remote</a>
+          companion.
         </p>
+        <div class="setting-row">
+          <span class="muted-inline">
+            {installing ? "Downloading the latest release from GitHub…" : "Downloads its latest release from GitHub (no sudo)."}
+          </span>
+          <button class="btn-primary" class:busy={installing} disabled={installing} onclick={installCompanion}>
+            {installing ? "Installing…" : "Install playdown-remote"}
+          </button>
+        </div>
         <p class="muted small qr-url">
-          <code>{INSTALL_CMD}</code>
-          <button class="btn-secondary" onclick={() => copyText(INSTALL_CMD)}>Copy</button>
+          Or run it yourself: <code>{INSTALL_CMD}</code>
+          <button class="btn-secondary" onclick={() => copyFor("cmd", INSTALL_CMD)}>{copied === "cmd" ? "Copied" : "Copy"}</button>
+          {#if settings.remoteAccess}
+            <button class="btn-secondary" class:busy={rechecking} disabled={rechecking} onclick={recheckCompanion}>
+              {rechecking ? "Checking…" : "Check again"}
+            </button>
+          {/if}
         </p>
       {/if}
-      {#if settings.remoteAccess && settings.companionMissing}
-        <p class="muted small">Bridge is on. For phone access, install the companion:</p>
-        <p class="muted small qr-url">
-          <code>{INSTALL_CMD}</code>
-          <button class="btn-secondary" onclick={() => copyText(INSTALL_CMD)}>Copy</button>
-          <button class="btn-secondary" onclick={recheckCompanion}>Check again</button>
-        </p>
+      {#if installNote && companionInstalled}
+        <p class="muted small"><span class="state-badge ok">Installed</span> {installNote.replace(/^Installed\s*/, "")}</p>
       {/if}
       {#if settings.remoteAccess && settings.companionStopped}
         <p class="muted small">
           The phone companion stopped (disconnected or exited), so its QR no longer works.
         </p>
         <p class="muted small qr-url">
-          <button class="btn-secondary" onclick={recheckCompanion}>Start again</button>
+          <button class="btn-secondary" class:busy={rechecking} disabled={rechecking} onclick={recheckCompanion}>
+            {rechecking ? "Starting…" : "Start again"}
+          </button>
         </p>
       {/if}
       {#if settings.remoteAccess && settings.companion}
@@ -424,7 +497,7 @@
           {#if cur.qr}<pre class="qr">{cur.qr}</pre>{/if}
           <p class="muted small qr-url">
             <code>{cur.url}</code>
-            <button class="btn-secondary" onclick={() => copyText(cur.url)}>Copy</button>
+            <button class="btn-secondary" onclick={() => copyFor("url", cur.url)}>{copied === "url" ? "Copied" : "Copy"}</button>
           </p>
           <p class="muted small">
             {cur.kind === "tailscale"

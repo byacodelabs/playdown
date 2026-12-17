@@ -497,11 +497,68 @@ fn setup_menu(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Folders the `playdown` command goes in, in order of preference.
+#[cfg(unix)]
+fn cli_dirs() -> Vec<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    vec![
+        "/opt/homebrew/bin".to_string(),
+        "/usr/local/bin".to_string(),
+        format!("{home}/.local/bin"),
+    ]
+}
+
+/// Playdown's own `playdown` scripts: only these are reported or removed,
+/// never another program of that name.
+#[cfg(unix)]
+fn own_cli_paths() -> Vec<String> {
+    cli_dirs()
+        .into_iter()
+        .map(|d| format!("{d}/playdown"))
+        .filter(|p| {
+            fs::read_to_string(p)
+                .map(|s| s.contains("open -a Playdown"))
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
+/// Where the `playdown` command is installed, if it is.
+#[cfg(unix)]
+#[tauri::command]
+fn cli_status() -> Option<String> {
+    own_cli_paths().into_iter().next()
+}
+
+#[cfg(unix)]
+#[tauri::command]
+fn uninstall_cli() -> Result<(), String> {
+    let paths = own_cli_paths();
+    if paths.is_empty() {
+        return Err("The playdown command is not installed.".into());
+    }
+    for p in paths {
+        fs::remove_file(&p).map_err(|e| format!("{p}: {e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+fn cli_status() -> Option<String> {
+    None
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+fn uninstall_cli() -> Result<(), String> {
+    Err("The 'playdown' command installer is macOS/Linux only.".into())
+}
+
 #[cfg(unix)]
 #[tauri::command]
 fn install_cli() -> Result<String, String> {
     use std::os::unix::fs::PermissionsExt;
-    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
     let script = "#!/bin/sh\n\
 BIN=\"/Applications/Playdown.app/Contents/MacOS/playdown\"\n\
 case \"$1\" in\n\
@@ -510,12 +567,7 @@ esac\n\
 target=\"${1:-.}\"\n\
 abs=$(cd \"$target\" 2>/dev/null && pwd) || abs=\"$target\"\n\
 open -a Playdown --args \"$abs\"\n";
-    let candidates = [
-        "/opt/homebrew/bin".to_string(),
-        "/usr/local/bin".to_string(),
-        format!("{home}/.local/bin"),
-    ];
-    for dir in candidates {
+    for dir in cli_dirs() {
         let _ = fs::create_dir_all(&dir);
         if !Path::new(&dir).is_dir() {
             continue;
@@ -638,6 +690,8 @@ pub fn run() {
             open_in_browser,
             new_window,
             install_cli,
+            cli_status,
+            uninstall_cli,
             terminal::default_shell,
             terminal::term_open,
             terminal::term_write,
@@ -660,6 +714,7 @@ pub fn run() {
             bridge::bridge_clients,
             bridge::bridge_disconnect,
             remote::remote_companion_installed,
+            remote::remote_companion_install,
             remote::remote_companion_running,
             remote::remote_companion_start,
             remote::remote_companion_stop

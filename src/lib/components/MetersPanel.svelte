@@ -286,7 +286,14 @@
             Claude Code reports its limits only to its status line. Connect adds Playdown's meter in front of
             yours in <code>~/.claude/settings.json</code> (a backup is kept; Disconnect puts it back).
           </div>
-          <button class="btn-primary mt-cta" disabled={meters.providersBusy} onclick={() => connect(true)}>Connect Claude Code</button>
+          <button
+            class="btn-primary mt-cta"
+            class:busy={meters.providersBusy}
+            disabled={meters.providersBusy}
+            onclick={() => connect(true)}
+          >
+            {meters.providersBusy ? "Connecting…" : "Connect Claude Code"}
+          </button>
         {:else}
           {#each claudeRows as w (w.name)}{@render windowRow(w)}{/each}
           {#if !claudeRows.length}

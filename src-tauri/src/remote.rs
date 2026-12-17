@@ -79,6 +79,43 @@ pub fn remote_companion_installed() -> bool {
     find_binary().is_some()
 }
 
+/// The companion's own installer, the same line its README gives: it picks
+/// the latest release for this OS and CPU from GitHub and puts the binary in
+/// /usr/local/bin, or ~/.local/bin when that is not writable (no sudo, no
+/// prompt). Run here so Settings can install it with one click.
+#[cfg(unix)]
+const INSTALLER: &str =
+    "curl -fsSL https://raw.githubusercontent.com/z-alamsyah/playdown-remote/main/install.sh | sh";
+
+/// Install the companion; Ok = the installer's "Installed ..." line.
+#[cfg(unix)]
+#[tauri::command]
+pub async fn remote_companion_install() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", INSTALLER]);
+        // proc::run kills and reaps it if the download hangs.
+        let out = crate::proc::run(&mut cmd, std::time::Duration::from_secs(300))?;
+        if !out.status.success() {
+            return Err(crate::proc::failure_text(&out));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("Installed"))
+            .unwrap_or("Installed");
+        Ok(line.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+pub async fn remote_companion_install() -> Result<String, String> {
+    Err("The installer is for macOS and Linux.".into())
+}
+
 #[tauri::command]
 pub fn remote_companion_running(state: State<Companion>) -> bool {
     let mut slot = state.0.lock().unwrap();
