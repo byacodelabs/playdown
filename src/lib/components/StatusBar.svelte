@@ -7,6 +7,8 @@
   import { servers, shortHost } from "../stores/servers.svelte";
   import { meters } from "../stores/meters.svelte";
   import { voice } from "../stores/voice.svelte";
+  import { keepAwake, type AwakeMode } from "../stores/keepAwake.svelte";
+  import { ui } from "../stores/ui.svelte";
   import { pct, gib } from "../meters/format";
 
   // The chip polls only while it is switched on (and the window is visible).
@@ -32,6 +34,50 @@
       terminal.sessions.find((s) => s.status === "blocked") ??
       terminal.sessions.find((s) => s.status === "done");
     if (target) terminal.setActive(target.id);
+  }
+
+  // Keep awake "while agents are working" follows the terminals.
+  $effect(() => {
+    void agentCounts.working;
+    void keepAwake.mode;
+    untrack(() => keepAwake.syncAgents());
+  });
+
+  // Minutes left of a timed keep-awake session, refreshed twice a minute.
+  let now = $state(Date.now());
+  $effect(() => {
+    if (!keepAwake.until) return;
+    const t = setInterval(() => (now = Date.now()), 30_000);
+    now = Date.now();
+    return () => clearInterval(t);
+  });
+  const awakeLabel = $derived.by(() => {
+    if (keepAwake.mode === "agents") return keepAwake.held ? "Awake · agents" : "Agents";
+    if (!keepAwake.until) return "Awake";
+    const m = Math.max(0, Math.ceil((keepAwake.until - now) / 60_000));
+    return m >= 60 ? `Awake ${Math.floor(m / 60)}h ${m % 60}m` : `Awake ${m}m`;
+  });
+
+  function awakeMenu(e: MouseEvent) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const mark = (on: boolean, label: string) => (on ? `✓ ${label}` : label);
+    const pick = (mode: AwakeMode, label: string) => ({
+      label: mark(keepAwake.mode === mode, label),
+      action: () => void keepAwake.set(mode),
+    });
+    ui.showMenu(r.left, r.top - 8 * 30 - 6, [
+      pick("agents", "While agents are working"),
+      pick(60, "For 1 hour"),
+      pick(120, "For 2 hours"),
+      pick(240, "For 4 hours"),
+      pick("until-off", "Until I turn it off"),
+      {
+        label: mark(keepAwake.display, "Keep the screen on too"),
+        action: () => void keepAwake.setDisplay(!keepAwake.display),
+        separator: true,
+      },
+      { ...pick("off", "Off"), separator: true },
+    ]);
   }
 
   let { onOpenSettings }: { onOpenSettings: () => void } = $props();
@@ -82,6 +128,23 @@
         onclick={() => settings.toggleMeters()}
       >
         CPU {pct(meters.sys?.cpu_busy)} · RAM {gib(meters.sys?.mem_used)}/{gib(meters.sys?.mem_total)} GB
+      </button>
+    {/if}
+    {#if keepAwake.supported}
+      <button
+        class="status-btn awake-chip"
+        class:on={keepAwake.mode !== "off"}
+        class:held={keepAwake.held}
+        title={keepAwake.mode === "off"
+          ? "Keep awake: off. Click to keep the Mac from sleeping during a long run"
+          : `Keep awake: ${keepAwake.held ? "the Mac will not idle-sleep" : "waiting for an agent to start"}${keepAwake.display ? ", screen kept on" : ""}. Closing the lid still sleeps it.`}
+        onclick={awakeMenu}
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M17 8h1a4 4 0 1 1 0 8h-1" /><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z" />
+          <path d="M6 2v2" /><path d="M10 2v2" /><path d="M14 2v2" />
+        </svg>
+        {#if keepAwake.mode !== "off"}<span>{awakeLabel}</span>{/if}
       </button>
     {/if}
     {#if agentCounts.working + agentCounts.blocked + agentCounts.done > 0}

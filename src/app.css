@@ -2971,3 +2971,19 @@ select.setting-input {
   font-size: 12px;
   margin-bottom: 6px;
 }
+
+/* Keep awake */
+.awake-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.awake-chip.on {
+  color: var(--text);
+}
+.awake-chip.held {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 10px;
+  padding: 0 8px;
+}

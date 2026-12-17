@@ -29,6 +29,7 @@
   import { annotations } from "./lib/stores/annotations.svelte";
   import { settings } from "./lib/stores/settings.svelte";
   import { voice } from "./lib/stores/voice.svelte";
+  import { keepAwake } from "./lib/stores/keepAwake.svelte";
   import { keymap, IS_MAC, type Action } from "./lib/stores/keymap.svelte";
   import { ui } from "./lib/stores/ui.svelte";
   import { copyText } from "./lib/tauri/clipboard";
@@ -263,6 +264,7 @@
       case "browsePrs": prsOpen = true; break;
       case "toggleMeters": settings.toggleMeters(); break;
       case "toggleVoice": voice.toggle(); break;
+      case "toggleKeepAwake": keepAwake.toggle(); break;
       case "closeTab": {
         const g = groups.activeGroup;
         if (g && g.activeIndex >= 0) groups.closeTab(g.id, g.activeIndex);

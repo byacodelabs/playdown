@@ -3,6 +3,7 @@ mod bridge;
 mod git;
 mod html_preview;
 mod meter_bridge;
+mod keep_awake;
 mod meters;
 mod proc;
 mod remote;
@@ -600,6 +601,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_dir_tree,
             meters::sys_sample,
+            keep_awake::keep_awake_get,
+            keep_awake::keep_awake_set,
             agent_usage::agent_usage,
             meter_bridge::agent_meters,
             meter_bridge::meter_setup,

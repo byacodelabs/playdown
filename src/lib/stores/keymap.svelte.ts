@@ -35,6 +35,7 @@ export type Action =
   | "browsePrs"
   | "toggleMeters"
   | "toggleVoice"
+  | "toggleKeepAwake"
   | "openSettings";
 
 export interface ActionDef {
@@ -77,6 +78,7 @@ export const ACTIONS: ActionDef[] = [
   { id: "browsePrs", label: "Pull requests (GitHub)" },
   { id: "toggleMeters", label: "Toggle meters panel (CPU, memory, agent tokens)" },
   { id: "toggleVoice", label: "Voice input (hold to talk, or tap to start / stop)" },
+  { id: "toggleKeepAwake", label: "Keep awake on / off (macOS)" },
   { id: "openSettings", label: "Open settings" },
 ];
 
@@ -117,6 +119,7 @@ const DEFAULTS: Record<Action, string> = {
   browsePrs: "",
   toggleMeters: "",
   toggleVoice: "",
+  toggleKeepAwake: "",
   openSettings: "Mod+,",
 };
 
