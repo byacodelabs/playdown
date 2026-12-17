@@ -65,12 +65,6 @@
   const MONO = '"JuliaMono", ui-monospace, "SF Mono", Menlo, Consolas, monospace';
   const BASE_FONT = 13;
 
-  // Counter the webview zoom so the terminal's on-screen size — and thus its
-  // column count — stays constant regardless of app zoom. Keeps a running TUI
-  // from reflowing/garbling when you zoom the app.
-  function zoomedFont() {
-    return Math.max(8, Math.round(BASE_FONT / settings.zoom));
-  }
 
   function theme() {
     if (settings.theme === "dim")
@@ -233,7 +227,7 @@
     await import("../assets/fonts/juliamono.css");
     // Cell metrics depend on the bundled font being loaded before measuring.
     try {
-      await document.fonts.load(`${zoomedFont()}px "JuliaMono"`);
+      await document.fonts.load(`${BASE_FONT}px "JuliaMono"`);
       await document.fonts.ready;
     } catch {
       /* fonts API unavailable */
@@ -241,7 +235,9 @@
 
     term = new Terminal({
       fontFamily: MONO,
-      fontSize: zoomedFont(),
+      // The webview zoom scales this like the rest of the app, so the
+      // terminal text grows and shrinks with the zoom setting.
+      fontSize: BASE_FONT,
       lineHeight: 1.0,
       cursorBlink: true,
       theme: theme(),
@@ -419,12 +415,12 @@
     }
   });
 
-  // On app zoom, counter it via font size so the column count stays put
-  // (no SIGWINCH → running TUIs don't reflow). Rebuild the glyph atlas.
+  // On app zoom the text follows (see fontSize above): the glyph atlas is
+  // rebuilt for the new scale and the column count refitted, which the
+  // running program sees as an ordinary window resize.
   $effect(() => {
-    const z = settings.zoom;
+    void settings.zoom;
     if (ready && term) {
-      term.options.fontSize = Math.max(8, Math.round(BASE_FONT / z));
       requestAnimationFrame(() => {
         renderer?.clearTextureAtlas?.();
         if (visible) doFit();
