@@ -3332,13 +3332,19 @@ select.setting-input {
 }
 
 /* Keep awake */
+/* A warm coffee color even when off, so the cup stands out among the grey
+   controls; accent once it is on. */
 .awake-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  color: #c97a1e;
+}
+.awake-chip:hover {
+  color: #e08f2c;
 }
 .awake-chip.on {
-  color: var(--text);
+  color: var(--accent);
 }
 .awake-chip.held {
   color: var(--accent);

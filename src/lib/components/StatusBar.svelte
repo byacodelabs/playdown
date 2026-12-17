@@ -130,23 +130,6 @@
         {#if meters.health !== "ok"}<span class="chip-word">{meters.health === "critical" ? "Critical" : "Busy"}</span>{/if}
       </button>
     {/if}
-    {#if keepAwake.supported}
-      <button
-        class="status-btn awake-chip"
-        class:on={keepAwake.mode !== "off"}
-        class:held={keepAwake.held}
-        title={keepAwake.mode === "off"
-          ? "Keep awake: off. Click to keep the Mac from sleeping during a long run"
-          : `Keep awake: ${keepAwake.held ? "the Mac will not idle-sleep" : "waiting for an agent to start"}${keepAwake.display ? ", screen kept on" : ""}. Closing the lid still sleeps it.`}
-        onclick={awakeMenu}
-      >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M17 8h1a4 4 0 1 1 0 8h-1" /><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z" />
-          <path d="M6 2v2" /><path d="M10 2v2" /><path d="M14 2v2" />
-        </svg>
-        {#if keepAwake.mode !== "off"}<span>{awakeLabel}</span>{/if}
-      </button>
-    {/if}
     {#if agentCounts.working + agentCounts.blocked + agentCounts.done > 0}
       <button class="status-btn agent-chip" title="Agent status — click to open" onclick={openAgents}>
         {#if agentCounts.working > 0}
@@ -174,6 +157,24 @@
       </button>
     {/if}
     <button class="status-btn" title="Toggle terminal (Ctrl+`)" onclick={() => settings.toggleTerminal()}>❯_</button>
+    <!-- Beside the theme icon and the same size: found at a glance. -->
+    {#if keepAwake.supported}
+      <button
+        class="status-btn awake-chip"
+        class:on={keepAwake.mode !== "off"}
+        class:held={keepAwake.held}
+        title={keepAwake.mode === "off"
+          ? "Keep awake: off. Click to keep the Mac from sleeping during a long run"
+          : `Keep awake: ${keepAwake.held ? "the Mac will not idle-sleep" : "waiting for an agent to start"}${keepAwake.display ? ", screen kept on" : ""}. Closing the lid still sleeps it.`}
+        onclick={awakeMenu}
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M17 8h1a4 4 0 1 1 0 8h-1" /><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z" />
+          <path d="M6 2v2" /><path d="M10 2v2" /><path d="M14 2v2" />
+        </svg>
+        {#if keepAwake.mode !== "off"}<span>{awakeLabel}</span>{/if}
+      </button>
+    {/if}
     <button
       class="status-btn"
       title={settings.themeAuto ? `Theme: ${settings.theme} (auto)` : "Cycle theme"}
