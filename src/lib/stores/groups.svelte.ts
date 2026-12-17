@@ -240,6 +240,9 @@ class GroupsStore {
     if (!isImage(path)) await this.ensureDoc(path);
     g.tabs.push({ path, name: name ?? baseName(path) });
     g.activeIndex = g.tabs.length - 1;
+    // Markdown and HTML open rendered; the Edit / Preview toggle (or ⌘E)
+    // shows the source. Other files have no preview and open as text.
+    if (hasPreview(path)) g.viewMode = "preview";
   }
 
   /** Parse the active JSON doc, transform, and write it back. On parse

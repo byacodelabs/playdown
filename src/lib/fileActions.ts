@@ -150,7 +150,12 @@ export function promptNewEntry(dir: string, isDir: boolean) {
     onSubmit: async (name) => {
       const full = await workspace.createEntry(dir, name, isDir);
       ui.closePrompt();
-      if (full && !isDir) await groups.openFile(full);
+      if (full && !isDir) {
+        await groups.openFile(full);
+        // A new file is there to be written: show its source, not an
+        // empty preview.
+        groups.setViewMode(groups.activeGroupId, "edit");
+      }
     },
   });
 }
