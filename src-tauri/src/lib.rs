@@ -12,6 +12,7 @@ mod server_fs;
 mod servers;
 mod skills;
 mod terminal;
+mod procs;
 mod voice;
 
 use serde::Serialize;
@@ -667,6 +668,8 @@ pub fn run() {
             voice::voice_download_model,
             voice::voice_download_progress,
             voice::voice_setup_stop,
+            procs::top_processes,
+            procs::kill_process,
             is_dir,
             read_file,
             write_file,

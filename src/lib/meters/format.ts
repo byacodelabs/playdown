@@ -14,6 +14,21 @@ export function gib(bytes: number | null | undefined): string {
   return (bytes / 2 ** 30).toFixed(1);
 }
 
+/** A process's memory: "640 MB", "1.4 GB" (binary units, as Activity Monitor). */
+export function bytes(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return NA;
+  if (n < 2 ** 30) return `${Math.max(0, Math.round(n / 2 ** 20))} MB`;
+  return `${(n / 2 ** 30).toFixed(1)} GB`;
+}
+
+/** A process's CPU as a share of one core, so it can pass 100%:
+ *  0.004 -> "0.4%", 0.23 -> "23%", 1.5 -> "150%". */
+export function cpuShare(share: number | null | undefined): string {
+  if (share == null || !Number.isFinite(share)) return NA;
+  const p = Math.max(0, share) * 100;
+  return p < 10 ? `${p.toFixed(1)}%` : `${Math.round(p)}%`;
+}
+
 /** 950 -> "950", 12_345 -> "12k", 1_234 -> "1.2k", 3_400_000 -> "3.4M". */
 export function tokens(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return NA;

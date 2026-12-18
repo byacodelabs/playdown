@@ -89,6 +89,10 @@ class Settings {
   /** Codex plan limits in Meters: read from its session files, so it is
    *  off until the user connects it in Settings. */
   codexMeter = $state(false);
+  /** Meters > Top processes: folded by default, so a kill button is never
+   *  one stray click away; and what it ranks by. */
+  procsOpen = $state(false);
+  procsBy = $state<"cpu" | "mem">("cpu");
   /** Meters panel in the side slot (annotate wins, then meters, then outline). */
   /** Voice input (macOS): hold right Option to talk. Needs whisper-cli. */
   voiceEnabled = $state(false);
@@ -153,6 +157,10 @@ class Settings {
       if (typeof metersChip === "boolean") this.metersChip = metersChip;
       const codexMeter = await store.get<boolean>("codexMeter");
       if (typeof codexMeter === "boolean") this.codexMeter = codexMeter;
+      const procsOpen = await store.get<boolean>("procsOpen");
+      if (typeof procsOpen === "boolean") this.procsOpen = procsOpen;
+      const procsBy = await store.get<string>("procsBy");
+      if (procsBy === "cpu" || procsBy === "mem") this.procsBy = procsBy;
       const voiceEnabled = await store.get<boolean>("voiceEnabled");
       if (typeof voiceEnabled === "boolean") this.voiceEnabled = voiceEnabled;
       const voiceModel = await store.get<string>("voiceModel");
@@ -305,6 +313,17 @@ class Settings {
   async setCodexMeter(v: boolean) {
     this.codexMeter = v;
     await this.persist("codexMeter", v);
+  }
+
+  async setProcs(v: { open?: boolean; by?: "cpu" | "mem" }) {
+    if (v.open !== undefined) {
+      this.procsOpen = v.open;
+      await this.persist("procsOpen", v.open);
+    }
+    if (v.by !== undefined) {
+      this.procsBy = v.by;
+      await this.persist("procsBy", v.by);
+    }
   }
 
 

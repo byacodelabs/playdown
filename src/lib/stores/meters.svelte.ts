@@ -75,12 +75,27 @@ export interface CodexLimits {
   updated_at: number;
 }
 
+/** One of the user's processes (procs.rs). */
+export interface ProcRow {
+  pid: number;
+  /** Start time (epoch s): with pid, names this exact process. */
+  started: number;
+  name: string;
+  app: string | null;
+  /** Share of one core; null on the first reading. */
+  cpu: number | null;
+  mem: number;
+  /** Playdown itself: never offered a kill. */
+  own: boolean;
+}
+
 export type Health = "ok" | "warn" | "critical";
 
 const SYS_EVERY_MS = 2000;
 /** CPU history kept for the sparkline: two minutes at one reading per 2 s. */
 const HISTORY = 60;
 const AGENTS_EVERY_MS = 5000;
+const PROCS_EVERY_MS = 3000;
 
 /** Local folders whose Claude Code sessions are worth reading: each local
  *  terminal's start folder (a worktree, say) and the open folder. */
@@ -109,6 +124,9 @@ class Meters {
   providers = $state<Provider[] | null>(null);
   providersBusy = $state(false);
   codex = $state<CodexLimits | null>(null);
+  /** Top processes, while the folded list is open. */
+  procs = $state<ProcRow[] | null>(null);
+  procsSupported = $state(true);
 
   /** CPU averaged over the last ~10 s, so one busy moment does not turn
    *  the status chip red. */
@@ -184,6 +202,57 @@ class Meters {
     return (this.providers ?? []).filter((p) => p.installed && this.isConnected(p));
   }
 
+  private procLeases = 0;
+  private procTimer: ReturnType<typeof setInterval> | undefined;
+  private procBusy = false;
+
+  acquireProcs(): () => void {
+    this.procLeases++;
+    this.syncProcs();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.procLeases--;
+      this.syncProcs();
+    };
+  }
+
+  private syncProcs() {
+    const want = this.procLeases > 0 && this.visible();
+    if (want && !this.procTimer) {
+      void this.readProcs();
+      this.procTimer = setInterval(() => void this.readProcs(), PROCS_EVERY_MS);
+    } else if (!want && this.procTimer) {
+      clearInterval(this.procTimer);
+      this.procTimer = undefined;
+    }
+  }
+
+  async readProcs() {
+    if (this.procBusy) return;
+    this.procBusy = true;
+    try {
+      const r = await invoke<{ supported: boolean; rows: ProcRow[] }>("top_processes", {
+        by: settings.procsBy,
+        limit: 10,
+      });
+      this.procsSupported = r.supported;
+      this.procs = r.rows;
+    } catch (e) {
+      console.error("top_processes failed:", e);
+    } finally {
+      this.procBusy = false;
+    }
+  }
+
+  /** SIGTERM (force: SIGKILL) to the process the row showed. */
+  async kill(row: ProcRow, force: boolean) {
+    await invoke("kill_process", { pid: row.pid, started: row.started, force });
+    // Give it a moment to go, then show the list without it.
+    setTimeout(() => void this.readProcs(), 700);
+  }
+
   private sysLeases = 0;
   private sysTimer: ReturnType<typeof setInterval> | undefined;
   private sysWarmup: ReturnType<typeof setTimeout> | undefined;
@@ -219,6 +288,7 @@ class Meters {
   sync() {
     this.syncSys();
     this.syncAgents();
+    this.syncProcs();
   }
 
   private visible(): boolean {

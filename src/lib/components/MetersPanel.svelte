@@ -9,8 +9,9 @@
     type TermMeter,
     type Provider,
     type Health,
+    type ProcRow,
   } from "../stores/meters.svelte";
-  import { pct, gib, tokens, age, until, elapsed, health } from "../meters/format";
+  import { pct, gib, tokens, age, until, elapsed, health, bytes, cpuShare } from "../meters/format";
 
   // Readings run only while this view is shown.
   $effect(() => untrack(() => meters.acquireSys()));
@@ -19,6 +20,49 @@
   $effect(() => {
     if (!meters.providers) untrack(() => void meters.loadProviders());
   });
+
+  // Top processes: read only while unfolded (and while this view is shown).
+  $effect(() => {
+    if (!settings.procsOpen) return;
+    return untrack(() => meters.acquireProcs());
+  });
+
+  // ---- top processes: a kill takes two clicks ---------------------------
+  const procKey = (r: ProcRow) => `${r.pid}:${r.started}`;
+  /** The row whose kill button was clicked once; disarms after 3 s. */
+  let armed = $state<string | null>(null);
+  let armTimer: ReturnType<typeof setTimeout> | undefined;
+  /** When SIGTERM went to a process: still listed later = offer a force quit. */
+  let termAt = $state<Record<string, number>>({});
+  const TERM_GRACE_MS = 2500;
+  const forceable = (r: ProcRow) => {
+    const t = termAt[procKey(r)];
+    return t != null && Date.now() - t > TERM_GRACE_MS;
+  };
+
+  function killClick(r: ProcRow) {
+    const k = procKey(r);
+    clearTimeout(armTimer);
+    if (armed !== k) {
+      armed = k;
+      armTimer = setTimeout(() => (armed = null), 3000);
+      return;
+    }
+    armed = null;
+    const force = forceable(r);
+    meters.kill(r, force).then(
+      () => {
+        if (!force) termAt = { ...termAt, [k]: Date.now() };
+        ui.flash(force ? `Force quit ${r.name}.` : `Asked ${r.name} to quit.`, "ok", 2500);
+      },
+      (e) => ui.flash(String(e)),
+    );
+  }
+
+  function procsBy(by: "cpu" | "mem") {
+    if (settings.procsBy === by) return;
+    void settings.setProcs({ by }).then(() => meters.readProcs());
+  }
 
   let now = $state(Date.now());
   $effect(() => {
@@ -238,6 +282,68 @@
   </div>
   {#if sys?.pressure}
     <div class="mt-note">Memory state is macOS's own pressure reading: a full RAM is normal on a Mac.</div>
+  {/if}
+
+  <div class="mt-procs-head">
+    <button
+      class="mt-fold"
+      aria-expanded={settings.procsOpen}
+      onclick={() => void settings.setProcs({ open: !settings.procsOpen })}
+    >
+      <svg class="mt-chev" class:open={settings.procsOpen} viewBox="0 0 16 16" width="10" height="10" aria-hidden="true">
+        <path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      Top processes
+    </button>
+    {#if settings.procsOpen}
+      <div class="seg mt-seg">
+        <button class:on={settings.procsBy === "cpu"} onclick={() => procsBy("cpu")}>CPU</button>
+        <button class:on={settings.procsBy === "mem"} onclick={() => procsBy("mem")}>RAM</button>
+      </div>
+    {/if}
+  </div>
+  {#if settings.procsOpen}
+    <div class="mt-procs">
+      {#if !meters.procsSupported}
+        <div class="mt-note">macOS only for now.</div>
+      {:else if !meters.procs}
+        <div class="mt-note">Reading…</div>
+      {:else}
+        {#each meters.procs as r (procKey(r))}
+          {@const k = procKey(r)}
+          {@const force = forceable(r)}
+          <div class="mt-proc" class:armed={armed === k}>
+            <div class="mt-proc-who" title="{r.name} · pid {r.pid}{r.app ? ` · ${r.app}` : ''}">
+              <span class="mt-proc-name">{r.name}</span>
+              {#if r.app && !r.name.startsWith(r.app)}<span class="mt-proc-app">{r.app}</span>{/if}
+            </div>
+            <div class="mt-proc-nums">
+              {#if settings.procsBy === "cpu"}
+                <span class="mt-proc-lead">{cpuShare(r.cpu)}</span><span>{bytes(r.mem)}</span>
+              {:else}
+                <span class="mt-proc-lead">{bytes(r.mem)}</span><span>{cpuShare(r.cpu)} CPU</span>
+              {/if}
+            </div>
+            {#if r.own}
+              <span class="mt-kill-gap" title="Playdown itself"></span>
+            {:else}
+              <button
+                class="mt-kill"
+                class:armed={armed === k}
+                class:force
+                title={armed === k
+                  ? `Click again to ${force ? "force quit" : "end"} ${r.name}`
+                  : `${force ? "Force quit" : "End"} ${r.name} (asks once more)`}
+                onclick={() => killClick(r)}
+              >
+                {armed === k ? (force ? "Force?" : "Kill?") : force ? "Force" : "✕"}
+              </button>
+            {/if}
+          </div>
+        {/each}
+      {/if}
+    </div>
+    <div class="mt-note">Only your own processes. ✕ asks once more before it ends one.</div>
   {/if}
 
   <div class="mt-section mt-section-row">
