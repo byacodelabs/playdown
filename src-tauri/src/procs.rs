@@ -365,10 +365,12 @@ mod tests {
             x = x.wrapping_add(1);
         }
         assert!(x > 0);
-        let top = mac::top("mem", 50);
+        let top = mac::top("mem", 50_000);
         assert!(top.supported);
-        assert!(!top.rows.is_empty());
-        assert!(top.rows.iter().all(|r| r.mem > 0 && r.cpu.is_some()));
+        // Another test may start a process between readings (it has no CPU
+        // share yet), so only this one's row is checked for one.
+        let mine = top.rows.iter().find(|r| r.pid == me).expect("own row");
+        assert!(mine.own && mine.mem > 0 && mine.cpu.is_some());
         assert!(mac::kill(me, 0, false).is_err());
         assert!(mac::kill(1, 0, false).is_err());
     }
