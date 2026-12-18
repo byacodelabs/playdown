@@ -177,7 +177,7 @@ pub async fn voice_install_cli() -> Result<String, String> {
             INSTALL_TIMEOUT,
         )?;
         if !out.status.success() {
-            return Err(last_lines(&crate::proc::failure_text(&out), 4));
+            return Err(crate::proc::last_lines(&crate::proc::failure_text(&out), 4));
         }
         crate::proc::find_tool(TOOL)
             .map(|p| p.to_string_lossy().into_owned())
@@ -185,12 +185,6 @@ pub async fn voice_install_cli() -> Result<String, String> {
     })
     .await
     .map_err(|e| e.to_string())?
-}
-
-/// brew prints pages; the end says what went wrong.
-fn last_lines(text: &str, n: usize) -> String {
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
 fn part_path(dir: &Path) -> PathBuf {
@@ -235,7 +229,7 @@ fn download_to(part: &Path, url: &str, bytes: u64, sha256: &str) -> Result<(), S
     if !out.status.success() {
         return Err(format!(
             "download failed: {}",
-            last_lines(&crate::proc::failure_text(&out), 2)
+            crate::proc::last_lines(&crate::proc::failure_text(&out), 2)
         ));
     }
     let size = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
@@ -407,14 +401,6 @@ pub async fn voice_transcribe(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn last_lines_keeps_the_end_of_a_long_log() {
-        let log = "==> Fetching\n\nline 1\nline 2\nError: no space left\n";
-        assert_eq!(last_lines(log, 2), "line 2\nError: no space left");
-        assert_eq!(last_lines("one", 4), "one");
-        assert_eq!(last_lines("", 4), "");
-    }
 
     #[test]
     fn download_checks_size_and_checksum() {

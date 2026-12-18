@@ -13,6 +13,7 @@ mod servers;
 mod skills;
 mod terminal;
 mod procs;
+mod quota;
 mod voice;
 
 use serde::Serialize;
@@ -657,7 +658,6 @@ pub fn run() {
             meters::sys_sample,
             agent_setup::agent_providers,
             agent_setup::claude_meter_connect,
-            agent_setup::codex_limits,
             keep_awake::keep_awake_get,
             keep_awake::keep_awake_set,
             agent_usage::agent_usage,
@@ -670,6 +670,14 @@ pub fn run() {
             voice::voice_setup_stop,
             procs::top_processes,
             procs::kill_process,
+            quota::quota_status,
+            quota::quota_install,
+            quota::quota_install_node,
+            quota::quota_setup_stop,
+            quota::quota_uninstall,
+            quota::quota_auth,
+            quota::quota_read,
+            quota::quota_allow_keychain,
             is_dir,
             read_file,
             write_file,
@@ -737,6 +745,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 remote::shutdown(&app.state::<remote::Companion>());
                 voice::shutdown();
+                quota::shutdown();
                 if let Some(f) = app.try_state::<std::sync::Arc<server_fs::ServerFs>>() {
                     f.shutdown();
                 }

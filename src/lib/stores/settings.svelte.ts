@@ -86,9 +86,9 @@ class Settings {
   agentCommand = $state("claude");
   /** CPU and memory chip in the status bar. Off by default: it polls. */
   metersChip = $state(false);
-  /** Codex plan limits in Meters: read from its session files, so it is
-   *  off until the user connects it in Settings. */
-  codexMeter = $state(false);
+  /** Providers whose plan limits Meters shows through quota-axi (ids as
+   *  quota-axi names them), connected one by one in Settings. */
+  meterProviders = $state<string[]>([]);
   /** Meters > Top processes: folded by default, so a kill button is never
    *  one stray click away; and what it ranks by. */
   procsOpen = $state(false);
@@ -155,8 +155,13 @@ class Settings {
       if (typeof agentCommand === "string" && agentCommand.trim()) this.agentCommand = agentCommand;
       const metersChip = await store.get<boolean>("metersChip");
       if (typeof metersChip === "boolean") this.metersChip = metersChip;
-      const codexMeter = await store.get<boolean>("codexMeter");
-      if (typeof codexMeter === "boolean") this.codexMeter = codexMeter;
+      const meterProviders = await store.get<string[]>("meterProviders");
+      if (Array.isArray(meterProviders)) {
+        this.meterProviders = meterProviders.filter((x) => typeof x === "string");
+      } else if ((await store.get<boolean>("codexMeter")) === true) {
+        // Before quota-axi, Codex was the one provider with this switch.
+        this.meterProviders = ["codex"];
+      }
       const procsOpen = await store.get<boolean>("procsOpen");
       if (typeof procsOpen === "boolean") this.procsOpen = procsOpen;
       const procsBy = await store.get<string>("procsBy");
@@ -310,9 +315,10 @@ class Settings {
     await this.persist("metersChip", v);
   }
 
-  async setCodexMeter(v: boolean) {
-    this.codexMeter = v;
-    await this.persist("codexMeter", v);
+  async setMeterProvider(id: string, on: boolean) {
+    const rest = this.meterProviders.filter((x) => x !== id);
+    this.meterProviders = on ? [...rest, id] : rest;
+    await this.persist("meterProviders", $state.snapshot(this.meterProviders));
   }
 
   async setProcs(v: { open?: boolean; by?: "cpu" | "mem" }) {

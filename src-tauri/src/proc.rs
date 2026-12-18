@@ -247,6 +247,12 @@ fn run_inner(cmd: &mut Command, timeout: Duration, job: Option<&Job>) -> Result<
 }
 
 /// stderr (or stdout when stderr is empty), trimmed: the message to show.
+/// Installers print pages; the end says what went wrong.
+pub fn last_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
 pub fn failure_text(o: &Output) -> String {
     let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
     if !err.is_empty() {
@@ -263,6 +269,14 @@ pub fn failure_text(o: &Output) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_lines_keeps_the_end_of_a_long_log() {
+        let log = "==> Fetching\n\nline 1\nline 2\nError: no space left\n";
+        assert_eq!(last_lines(log, 2), "line 2\nError: no space left");
+        assert_eq!(last_lines("one", 4), "one");
+        assert_eq!(last_lines("", 4), "");
+    }
 
     #[test]
     fn a_stopped_job_ends_its_whole_group() {

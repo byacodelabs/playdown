@@ -10,6 +10,9 @@
     type Provider,
     type Health,
     type ProcRow,
+    type Account,
+    type QuotaRow,
+    type QuotaWin,
   } from "../stores/meters.svelte";
   import { pct, gib, tokens, age, until, elapsed, health, bytes, cpuShare } from "../meters/format";
 
@@ -120,14 +123,26 @@
   );
 
   // ---- plan limits -------------------------------------------------------
+  /** One limit window, whoever reported it. */
   interface WindowRow {
     name: string;
-    used: number; // 0..1
+    /** Share left, 0..1 (null: a share of another window; see used). */
+    left: number | null;
+    used: number | null;
     resetsAt: number | null;
-    windowMinutes: number;
+    /** Share of the window's time still to run (the marker). */
+    timeLeft: number | null;
+    outlook: { text: string; warn: boolean } | null;
+    spend: string | null;
   }
 
-  /** Plan limits are per account: the freshest Claude Code report. */
+  const OUTLOOK = {
+    ahead: { text: "may run out", warn: true },
+    behind: { text: "on track", warn: false },
+    on_pace: { text: "on track", warn: false },
+  } as Record<string, { text: string; warn: boolean }>;
+
+  /** Claude Code's status line: the freshest report of any terminal. */
   const claudePlan = $derived.by(() => {
     let best: TermMeter | null = null;
     for (const m of meters.termMeters) {
@@ -138,38 +153,103 @@
   const claudeRows = $derived.by((): WindowRow[] => {
     const p = claudePlan;
     if (!p) return [];
+    const row = (name: string, w: { used_percentage: number; resets_at: number | null }, minutes: number): WindowRow => {
+      const used = w.used_percentage / 100;
+      const gone = elapsed(w.resets_at, minutes, now);
+      // Too early in the window to judge the pace.
+      const outlook = gone == null || gone < 0.1 ? null : used / gone > 1 ? OUTLOOK.ahead : OUTLOOK.behind;
+      return { name, left: 1 - clamp01(used), used, resetsAt: w.resets_at, timeLeft: gone == null ? null : 1 - clamp01(gone), outlook, spend: null };
+    };
     const rows: WindowRow[] = [];
-    if (p.five_hour) rows.push({ name: "5-hour", used: p.five_hour.used_percentage / 100, resetsAt: p.five_hour.resets_at, windowMinutes: 300 });
-    if (p.seven_day) rows.push({ name: "Weekly", used: p.seven_day.used_percentage / 100, resetsAt: p.seven_day.resets_at, windowMinutes: 10080 });
+    if (p.five_hour) rows.push(row("5-hour", p.five_hour, 300));
+    if (p.seven_day) rows.push(row("Weekly", p.seven_day, 10080));
     return rows;
   });
-  const codexRows = $derived.by((): WindowRow[] => {
-    const c = meters.codex;
-    if (!c) return [];
-    const name = (m: number | null) => (m == null ? "Limit" : m <= 300 ? "5-hour" : m >= 10000 ? "Weekly" : `${Math.round(m / 60)}-hour`);
-    return [c.primary, c.secondary]
-      .filter((w) => w != null)
-      .map((w) => ({ name: name(w!.window_minutes), used: w!.used_percentage / 100, resetsAt: w!.resets_at, windowMinutes: w!.window_minutes ?? 300 }));
-  });
 
-  /** At the pace so far, does the window run out before it resets? */
-  function outlook(w: WindowRow): { text: string; warn: boolean } | null {
-    const gone = elapsed(w.resetsAt, w.windowMinutes, now);
-    if (gone == null || gone < 0.1) return null;
-    const projected = w.used / gone;
-    return projected > 1 ? { text: "may run out", warn: true } : { text: "on track", warn: false };
+  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  function quotaWindow(w: QuotaWin): WindowRow {
+    const name = w.kind === "weekly" && /^week(ly)?$/i.test(w.label) ? "Weekly" : cap(w.label || w.id.replace(/_/g, " "));
+    return {
+      name,
+      left: w.left,
+      used: w.used,
+      resetsAt: w.resets_at,
+      timeLeft: w.time_left,
+      outlook: (w.pace && OUTLOOK[w.pace]) || null,
+      spend: w.spend,
+    };
   }
 
-  function login(p: Provider) {
-    if (!p.login_cmd) return;
+  /** What a card shows: quota-axi's windows when it has them, else (Claude
+   *  Code) the status line's. */
+  function windowsOf(a: Account): { rows: WindowRow[]; from: "quota" | "line" | null } {
+    const q = a.row?.windows.map(quotaWindow) ?? [];
+    if (q.length) return { rows: q, from: "quota" };
+    if (a.id === "claude" && claudeRows.length) return { rows: claudeRows, from: "line" };
+    return { rows: [], from: null };
+  }
+
+  const LOGIN: Record<string, string> = { claude: "claude auth login", codex: "codex login" };
+  const humane = (s: string) => s.replace(/_/g, " ");
+
+  /** The card's badge, and a line saying what to do when it is not live. */
+  function stateOf(a: Account, from: "quota" | "line" | null): { badge: string; tone: "live" | "warn" | ""; note: string | null; login: boolean; keychain: boolean } {
+    const r = a.row;
+    // Claude Code's status line answered: that is live, whatever quota-axi
+    // said (it may lack Keychain access, which the line does not need).
+    if (from === "line") return { badge: "Live", tone: "live", note: null, login: false, keychain: false };
+    if (!a.viaQuota) {
+      return { badge: "Waiting", tone: "", note: "Limits show after the next Claude Code reply in a Playdown terminal.", login: false, keychain: false };
+    }
+    if (!meters.quota?.installed) {
+      return { badge: "Setup", tone: "warn", note: "Install quota-axi in Settings to read this account's limits.", login: false, keychain: false };
+    }
+    if (!r) {
+      return { badge: meters.quotaBusy ? "Reading" : "Waiting", tone: "", note: meters.quotaErr, login: false, keychain: false };
+    }
+    if (r.status === "fresh") return { badge: "Live", tone: "live", note: null, login: false, keychain: false };
+    if (r.status === "stale") return { badge: "Stale", tone: "warn", note: "Last reading kept: the provider did not answer this time.", login: false, keychain: false };
+    if (r.reason === "keychain_access_required") {
+      return {
+        badge: "Keychain",
+        tone: "warn",
+        note: "The login is in the macOS Keychain: allow access once in Settings, or connect Claude Code's status line there.",
+        login: false,
+        keychain: true,
+      };
+    }
+    if (r.status === "rate_limited") return { badge: "Busy", tone: "warn", note: "The provider asked to slow down; the next reading will retry.", login: false, keychain: false };
+    const expired = r.auth === "expired_refreshable" || r.auth === "unusable" || r.status === "auth_required";
+    return {
+      badge: expired ? "Log in" : "Unavailable",
+      tone: "warn",
+      note: r.error ? cap(humane(r.error)) + "." : expired ? `Log in to ${a.name} again.` : null,
+      login: expired && a.id in LOGIN,
+      keychain: false,
+    };
+  }
+
+  function login(id: string, name: string) {
+    const cmd = LOGIN[id];
+    if (!cmd) return;
     if (!settings.terminalOpen) void settings.setTerminalOpen(true);
-    terminal.create(p.login_cmd, true);
-    ui.flash(`Log in in the new terminal, then press Refresh in Meters.`, "ok", 4000);
+    terminal.create(cmd, true);
+    ui.flash(`Log in to ${name} in the new terminal, then press Refresh in Meters.`, "ok", 4000);
   }
 
   /** Accounts are connected in Settings, so there is one place to manage them. */
   const manage = () => (ui.settingsTab = "terminal");
-  const who = (p: Provider) => [p.account, p.plan && planName(p.plan)].filter(Boolean).join(" · ");
+  function who(a: Account): string {
+    const r: QuotaRow | null = a.row;
+    const claude = a.id === "claude" ? meters.providers?.find((p) => p.id === "claude") : null;
+    const account = r?.account ?? claude?.account;
+    const plan = r?.plan ?? claude?.plan;
+    return [account, plan && planName(plan)].filter(Boolean).join(" · ");
+  }
+  const refresh = () => {
+    void meters.loadProviders();
+    void meters.readQuota();
+  };
 
   // ---- terminals and sessions ------------------------------------------
   const termRows = $derived.by(() => {
@@ -197,6 +277,7 @@
   });
   const IDLE_SECS = 600;
   const planName = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  const busy = $derived(meters.providersBusy || meters.quotaBusy);
   const baseName = (p: string) => p.split(/[/\\]/).filter(Boolean).pop() ?? p;
   const shortModel = (m: string | null) => (m ? m.replace(/^claude-/, "") : "model n/a");
   const limitName = (kind: string) =>
@@ -224,35 +305,39 @@
      The marker is the time left in the window: a bar shorter than its
      marker is being used up faster than the window runs out. -->
 {#snippet windowRow(w: WindowRow)}
-  {@const h = health(w.used)}
-  {@const left = 1 - clamp01(w.used)}
-  {@const gone = elapsed(w.resetsAt, w.windowMinutes, now)}
-  {@const timeLeft = gone == null ? null : 1 - clamp01(gone)}
-  {@const o = outlook(w)}
+  {@const left = w.left}
+  {@const h = health(left == null ? w.used : 1 - left)}
   <div class="mt-win">
     <div class="mt-win-top">
       <span class="mt-win-name">{w.name}</span>
-      <span class="mt-num">{pct(left)} <span class="mt-unit">left</span></span>
+      {#if left != null}
+        <span class="mt-num">{pct(left)} <span class="mt-unit">left</span></span>
+      {:else}
+        <span class="mt-num">{pct(w.used)} <span class="mt-unit">used</span></span>
+      {/if}
     </div>
     <div
       class="mt-meter h-{h}"
-      title="{pct(left)} left ({pct(w.used)} used){timeLeft != null ? `, ${pct(timeLeft)} of the window left (marker)` : ''}"
+      title="{left != null ? `${pct(left)} left` : `${pct(w.used)} used`}{w.timeLeft != null ? `, ${pct(w.timeLeft)} of the window left (marker)` : ''}"
     >
-      <span class="mt-meter-fill" style="width: {left * 100}%"></span>
-      {#if timeLeft != null}<span class="mt-pace" style="left: {timeLeft * 100}%"></span>{/if}
+      <span class="mt-meter-fill" style="width: {(left ?? clamp01(w.used)) * 100}%"></span>
+      {#if w.timeLeft != null && left != null}<span class="mt-pace" style="left: {w.timeLeft * 100}%"></span>{/if}
     </div>
     <div class="mt-win-foot">
-      <span>{w.resetsAt ? `resets in ${until(w.resetsAt, now)}` : "reset time n/a"}</span>
-      {#if o}
+      <span>{w.resetsAt ? `resets in ${until(w.resetsAt, now)}` : (w.spend ?? "reset time n/a")}</span>
+      {#if w.outlook}
         <span
-          class:mt-warn-text={o.warn}
-          title={o.warn ? "At the pace so far, this runs out before it resets" : "At the pace so far, this lasts until it resets"}
-          >{o.text}</span
+          class:mt-warn-text={w.outlook.warn}
+          title={w.outlook.warn ? "At the pace so far, this runs out before it resets" : "At the pace so far, this lasts until it resets"}
+          >{w.outlook.text}</span
         >
+      {:else if w.resetsAt && w.spend}
+        <span>{w.spend}</span>
       {/if}
     </div>
   </div>
 {/snippet}
+
 
 <div class="meters-body">
   <div class="mt-section">Computer</div>
@@ -349,59 +434,46 @@
   <div class="mt-section mt-section-row">
     <span>Accounts</span>
     <span class="mt-links">
-      <button class="mt-link" onclick={() => void meters.loadProviders()} disabled={meters.providersBusy}>
-        {meters.providersBusy ? "Checking…" : "Refresh"}
-      </button>
+      <button class="mt-link" onclick={refresh} disabled={busy}>{busy ? "Reading…" : "Refresh"}</button>
       <button class="mt-link" onclick={manage}>Manage</button>
     </span>
   </div>
-  {#if !meters.providers}
+  {#if !meters.providers && !settings.meterProviders.length}
     <div class="mt-note">Checking your agents…</div>
   {:else if !meters.accounts.length}
-    <div class="mt-note">
-      No account connected. Connect Claude Code or Codex in Settings to see its plan limits and terminals here.
-    </div>
+    <div class="mt-note">No account connected. Connect your agents in Settings to see their plan limits here.</div>
     <button class="btn-primary mt-cta" onclick={manage}>Connect in Settings</button>
   {/if}
-  <!-- One card per connected account: its plan limits, then the terminals
-       that report to it. -->
-  {#each meters.accounts as p (p.id)}
-    {@const rows = p.id === "claude" ? claudeRows : codexRows}
-    {@const live = p.id === "claude" ? claudePlan != null : meters.codex != null}
-    {@const label = who(p)}
+  <!-- One card per connected account: its plan limits, then (Claude Code)
+       the terminals that report to it. -->
+  {#each meters.accounts as a (a.key)}
+    {@const win = windowsOf(a)}
+    {@const st = stateOf(a, win.from)}
+    {@const label = who(a)}
     <div class="mt-card">
       <div class="mt-card-head">
-        <span class="mt-prov">{p.name}</span>
-        {#if p.logged_in === false}
-          <span class="mt-badge warn">Not logged in</span>
-        {:else if live}
-          <span class="mt-badge live"><span class="mt-dot"></span>Live</span>
-        {:else}
-          <span class="mt-badge">Waiting</span>
-        {/if}
+        <span class="mt-prov">{a.name}</span>
+        <span class="mt-badge {st.tone}">{#if st.tone === "live"}<span class="mt-dot"></span>{/if}{st.badge}</span>
       </div>
       {#if label}<div class="mt-acct" title={label}>{label}</div>{/if}
-      {#if p.logged_in === false}
-        <div class="mt-note">Log in to {p.name} again, then its plan limits show here.</div>
-        {#if p.login_cmd}
-          <button class="btn-primary mt-cta" onclick={() => login(p)}>Log in to {p.name}</button>
-        {/if}
-      {:else}
-        {#each rows as w (w.name)}{@render windowRow(w)}{/each}
-        {#if !rows.length}
-          <div class="mt-note">
-            {p.id === "claude"
-              ? "Limits show after the next Claude Code reply in a Playdown terminal."
-              : "Read from Codex's session files: shows after your next Codex session."}
-          </div>
-        {/if}
+      {#each win.rows as w (w.name)}{@render windowRow(w)}{/each}
+      {#if st.note}<div class="mt-note">{st.note}</div>{/if}
+      {#if st.login}
+        <button class="btn-primary mt-cta" onclick={() => login(a.id, a.name)}>Log in to {a.name}</button>
+      {:else if st.keychain}
+        <button class="btn-primary mt-cta" onclick={manage}>Open Settings</button>
       {/if}
-      {#if p.id === "claude" && claudePlan}
-        <div class="mt-card-foot"><span>reported {age(claudePlan.updated_at, now)} ago</span></div>
-      {:else if p.id === "codex" && meters.codex}
-        <div class="mt-card-foot"><span>from Codex's last session, {age(meters.codex.updated_at, now)} ago</span></div>
+      {#if win.from === "quota" && a.row?.refreshed_at}
+        <div class="mt-card-foot">
+          <span>updated {age(a.row.refreshed_at, now)} ago</span>
+          {#if a.row.credits}<span>{a.row.credits}</span>{/if}
+        </div>
+      {:else if win.from === "line" && claudePlan}
+        <div class="mt-card-foot"><span>from the status line, {age(claudePlan.updated_at, now)} ago</span></div>
+      {:else if a.row?.credits}
+        <div class="mt-card-foot"><span>{a.row.credits}</span></div>
       {/if}
-      {#if p.id === "claude" && termRows.length}
+      {#if a.id === "claude" && termRows.length}
         <div class="mt-card-sub">Terminals</div>
         {#each termRows as { m, name } (m.id)}
           {@const share = m.context_used != null && m.context_size ? m.context_used / m.context_size : null}

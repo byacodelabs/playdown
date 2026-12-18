@@ -7,25 +7,19 @@
 //!   unchanged before it replaces the file (temp + rename), and the previous
 //!   file is kept as settings.json.playdown-bak. "Disconnect" puts the user's
 //!   own status line back.
-//! - Codex writes its plan limits into its session files
-//!   (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl, `token_count` events), so
-//!   nothing is installed: "Connect" is a Playdown setting, and the newest
-//!   file is read only once it is on.
-//! - opencode is left out: it keeps no plan limits anywhere Playdown could
-//!   read, and getting them would mean calling the providers with the user's
-//!   login tokens, which Playdown does not do.
+//! - Every other agent's plan limits (Codex, Cursor, GitHub Copilot, Z.AI and
+//!   more) come from quota-axi, see quota.rs.
 //!
-//! Login checks run the agent's own status command (`claude auth status`,
-//! `codex login status`). Kept from the answer: logged in or not, and, so the
-//! Meters view can say whose limits it shows, Claude Code's account email and
-//! plan name and the way Codex is signed in (ChatGPT or API key). Nothing
+//! The login check runs Claude Code's own status command (`claude auth
+//! status`). Kept from the answer: logged in or not, and, so the Meters view
+//! can say whose limits it shows, the account email and plan name. Nothing
 //! else, and none of it is stored or sent anywhere.
 
 use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use crate::meter_bridge::{sh_quote, wrapped, write_script, SCRIPT};
 
@@ -97,48 +91,6 @@ fn claude_login_from(v: Option<&Value>) -> Login {
     }
 }
 
-/// `codex login status` exits 0 when signed in and says how ("Logged in
-/// using ChatGPT", "... using an API key - sk-..."). Only the kind is kept:
-/// the key's visible start is never copied.
-fn codex_login(tool: &Path) -> Login {
-    let Some(out) = status_run(tool, &["login", "status"]) else {
-        return Login {
-            logged_in: None,
-            account: None,
-            plan: None,
-        };
-    };
-    let said = format!(
-        "{} {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    codex_login_from(out.status.success(), &said)
-}
-
-fn codex_login_from(ok: bool, said: &str) -> Login {
-    let plan = if !ok {
-        None
-    } else if said.contains("ChatGPT") {
-        Some("ChatGPT".to_owned())
-    } else if said.contains("API key") {
-        Some("API key".to_owned())
-    } else {
-        None
-    };
-    Login {
-        logged_in: Some(ok),
-        account: None,
-        plan,
-    }
-}
-
-fn codex_home() -> Option<PathBuf> {
-    std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .or_else(|| crate::proc::home().map(|h| h.join(".codex")))
-}
-
 fn claude_settings() -> Result<PathBuf, String> {
     Ok(crate::agent_usage::claude_dir()
         .ok_or("no Claude Code folder")?
@@ -168,8 +120,6 @@ fn claude_connected() -> bool {
 
 fn providers() -> Vec<Provider> {
     let claude = crate::proc::find_tool("claude");
-    let codex = crate::proc::find_tool("codex");
-    let codex_dir = codex_home().filter(|d| d.is_dir());
     let cl = match claude.as_deref() {
         Some(t) => claude_login(t),
         None => Login {
@@ -178,40 +128,17 @@ fn providers() -> Vec<Provider> {
             plan: None,
         },
     };
-    let cx = match codex.as_deref() {
-        Some(t) => codex_login(t),
-        // No command to ask (installed elsewhere): its login file is the
-        // best sign. Only its presence is looked at.
-        None => Login {
-            logged_in: codex_dir.as_ref().map(|d| d.join("auth.json").is_file()),
-            account: None,
-            plan: None,
-        },
-    };
-    vec![
-        Provider {
-            id: "claude",
-            name: "Claude Code",
-            installed: claude.is_some(),
-            logged_in: cl.logged_in,
-            account: cl.account,
-            plan: cl.plan,
-            login_cmd: Some("claude auth login"),
-            limits: "bridge",
-            connected: claude_connected(),
-        },
-        Provider {
-            id: "codex",
-            name: "Codex",
-            installed: codex.is_some() || codex_dir.is_some(),
-            logged_in: cx.logged_in,
-            account: cx.account,
-            plan: cx.plan,
-            login_cmd: codex.is_some().then_some("codex login"),
-            limits: "auto",
-            connected: false,
-        },
-    ]
+    vec![Provider {
+        id: "claude",
+        name: "Claude Code",
+        installed: claude.is_some(),
+        logged_in: cl.logged_in,
+        account: cl.account,
+        plan: cl.plan,
+        login_cmd: Some("claude auth login"),
+        limits: "bridge",
+        connected: claude_connected(),
+    }]
 }
 
 #[tauri::command]
@@ -502,154 +429,6 @@ pub async fn claude_meter_connect(on: bool) -> Result<Vec<Provider>, String> {
     .map_err(|e| e.to_string())?
 }
 
-// ---- Codex plan limits -----------------------------------------------------
-
-#[derive(Serialize, Clone, Debug, PartialEq)]
-pub struct CodexWindow {
-    pub used_percentage: f64,
-    pub window_minutes: Option<i64>,
-    /// Unix seconds.
-    pub resets_at: Option<i64>,
-}
-
-#[derive(Serialize, Clone, Debug, PartialEq)]
-pub struct CodexLimits {
-    pub primary: Option<CodexWindow>,
-    pub secondary: Option<CodexWindow>,
-    /// Unix seconds of the file's last change.
-    pub updated_at: u64,
-}
-
-/// How far back a Codex session still says something about the limits.
-const CODEX_RECENT: Duration = Duration::from_secs(8 * 24 * 3600);
-const CODEX_TAIL: u64 = 512 * 1024;
-
-fn codex_window(v: &Value, seen: i64) -> Option<CodexWindow> {
-    let used = v.get("used_percent")?.as_f64()?;
-    // Older Codex versions wrote seconds-from-now instead of a timestamp.
-    let resets_at = v.get("resets_at").and_then(Value::as_i64).or_else(|| {
-        v.get("resets_in_seconds")
-            .and_then(Value::as_i64)
-            .map(|s| seen + s)
-    });
-    Some(CodexWindow {
-        used_percentage: used,
-        window_minutes: v.get("window_minutes").and_then(Value::as_i64),
-        resets_at,
-    })
-}
-
-/// The last rate-limit snapshot in a rollout file's text.
-fn last_limits(text: &str, mtime: u64) -> Option<CodexLimits> {
-    text.lines().rev().find_map(|line| {
-        if !line.contains("rate_limits") {
-            return None;
-        }
-        let v: Value = serde_json::from_str(line).ok()?;
-        let rl = v
-            .pointer("/payload/rate_limits")
-            .or_else(|| v.get("rate_limits"))
-            .filter(|r| r.is_object())?;
-        let primary = rl
-            .get("primary")
-            .and_then(|w| codex_window(w, mtime as i64));
-        let secondary = rl
-            .get("secondary")
-            .and_then(|w| codex_window(w, mtime as i64));
-        (primary.is_some() || secondary.is_some()).then_some(CodexLimits {
-            primary,
-            secondary,
-            updated_at: mtime,
-        })
-    })
-}
-
-/// Newest rollout files, newest first (the date folders are walked from the
-/// latest day back, a few days at most).
-fn newest_rollouts(sessions: &Path) -> Vec<(PathBuf, SystemTime)> {
-    let sorted_dirs = |p: &Path| {
-        let mut v: Vec<PathBuf> = std::fs::read_dir(p)
-            .map(|rd| {
-                rd.flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.is_dir())
-                    .collect()
-            })
-            .unwrap_or_default();
-        v.sort();
-        v.reverse();
-        v
-    };
-    let mut out = Vec::new();
-    let mut days = 0;
-    'outer: for y in sorted_dirs(sessions) {
-        for m in sorted_dirs(&y) {
-            for d in sorted_dirs(&m) {
-                if let Ok(rd) = std::fs::read_dir(&d) {
-                    for e in rd.flatten() {
-                        let p = e.path();
-                        if p.extension().is_some_and(|x| x == "jsonl") {
-                            if let Ok(t) = e.metadata().and_then(|m| m.modified()) {
-                                out.push((p, t));
-                            }
-                        }
-                    }
-                }
-                days += 1;
-                if days >= 8 {
-                    break 'outer;
-                }
-            }
-        }
-    }
-    out.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
-    out
-}
-
-fn read_tail(path: &Path) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
-    let start = len.saturating_sub(CODEX_TAIL);
-    f.seek(SeekFrom::Start(start)).ok()?;
-    let mut buf = Vec::new();
-    f.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf).into_owned();
-    // A cut first line is not JSON; drop it.
-    Some(if start > 0 {
-        text.split_once('\n')
-            .map(|x| x.1.to_string())
-            .unwrap_or_default()
-    } else {
-        text
-    })
-}
-
-fn codex_limits_in(sessions: &Path, now: SystemTime) -> Option<CodexLimits> {
-    newest_rollouts(sessions)
-        .into_iter()
-        .filter(|(_, t)| {
-            now.duration_since(*t)
-                .map_or(true, |age| age < CODEX_RECENT)
-        })
-        .take(6)
-        .find_map(|(p, t)| {
-            let mtime = t.duration_since(UNIX_EPOCH).ok()?.as_secs();
-            last_limits(&read_tail(&p)?, mtime)
-        })
-}
-
-#[tauri::command]
-pub async fn codex_limits() -> Option<CodexLimits> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let sessions = codex_home()?.join("sessions");
-        codex_limits_in(&sessions, SystemTime::now())
-    })
-    .await
-    .ok()
-    .flatten()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -730,20 +509,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_login_keeps_the_kind_never_the_key() {
-        let l = codex_login_from(true, "Logged in using ChatGPT\n");
-        assert_eq!(
-            (l.logged_in, l.plan.as_deref()),
-            (Some(true), Some("ChatGPT"))
-        );
-        let l = codex_login_from(true, "Logged in using an API key - sk-proj-abcd***\n");
-        assert_eq!(l.plan.as_deref(), Some("API key"));
-        assert!(l.account.is_none());
-        let l = codex_login_from(false, "Not logged in\n");
-        assert_eq!((l.logged_in, l.plan), (Some(false), None));
-    }
-
-    #[test]
     fn strings_with_braces_do_not_confuse_the_scan() {
         let text = "{\"note\": \"a } and \\\" { \", \"statusLine\": {\"command\": \"echo '}'\"}, \"z\": [1, {\"y\": \"]\"}]}";
         let out = edited(text, SCRIPT_PATH, true).unwrap().unwrap();
@@ -756,25 +521,5 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("pd-meter sh -c"));
-    }
-
-    #[test]
-    fn reads_codex_limits_from_the_newest_session() {
-        let dir = std::env::temp_dir().join(format!("pd-codex-{}", std::process::id()));
-        let day = dir.join("2026/12/16");
-        std::fs::create_dir_all(&day).unwrap();
-        let older = r#"{"timestamp":"2026-12-16T01:00:00Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"primary":{"used_percent":10.0,"window_minutes":300,"resets_at":1797400000},"secondary":null}}}"#;
-        let newer = r#"{"timestamp":"2026-12-16T02:00:00Z","type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"primary":{"used_percent":42.5,"window_minutes":300,"resets_at":1797410000},"secondary":{"used_percent":7.0,"window_minutes":10080,"resets_in_seconds":3600}}}}"#;
-        let file = day.join("rollout-2026-12-16T01-00-00-abc.jsonl");
-        std::fs::write(&file, format!("{older}\n{{\"type\":\"response_item\"}}\n{newer}\n{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"agent_message\"}}}}\n")).unwrap();
-        let l = codex_limits_in(&dir, SystemTime::now()).unwrap();
-        assert_eq!(l.primary.as_ref().unwrap().used_percentage, 42.5);
-        assert_eq!(l.primary.as_ref().unwrap().resets_at, Some(1797410000));
-        assert_eq!(l.secondary.as_ref().unwrap().window_minutes, Some(10080));
-        assert_eq!(
-            l.secondary.as_ref().unwrap().resets_at,
-            Some(l.updated_at as i64 + 3600)
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

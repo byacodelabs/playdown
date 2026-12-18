@@ -45,34 +45,85 @@ export interface TermMeter {
   updated_at: number;
 }
 
-/** An agent and how Playdown can show its plan limits (agent_setup.rs). */
+/** Claude Code and its status-line meter (agent_setup.rs). */
 export interface Provider {
-  id: "claude" | "codex";
+  id: "claude";
   name: string;
   installed: boolean;
   logged_in: boolean | null;
   /** Who is signed in, when the agent says (Claude Code: the email). */
   account: string | null;
-  /** Plan or sign-in kind: "max", "team", "ChatGPT", "API key". */
+  /** Plan: "max", "team", … */
   plan: string | null;
   login_cmd: string | null;
-  /** "bridge" = Connect edits the agent's settings, "auto" = read from its
-   *  files once the Playdown setting is on. */
-  limits: "bridge" | "auto";
-  /** Claude Code's status line goes through pd-meter (Codex: see isConnected). */
+  limits: "bridge";
+  /** Claude Code's status line goes through pd-meter. */
   connected: boolean;
 }
 
-export interface CodexWindow {
-  used_percentage: number;
-  window_minutes: number | null;
-  resets_at: number | null;
+/** quota-axi as installed by Playdown (quota.rs). */
+export interface QuotaStatus {
+  /** The version Install puts in place. */
+  version: string;
+  installed: string | null;
+  /** Newest Node.js found, and whether it is new enough (22.19+). */
+  node: string | null;
+  node_ok: boolean;
+  brew: boolean;
+  installing: boolean;
+  node_installing: boolean;
+  providers: { id: string; name: string }[];
 }
 
-export interface CodexLimits {
-  primary: CodexWindow | null;
-  secondary: CodexWindow | null;
-  updated_at: number;
+/** Whether a provider's login is on this computer (`quota-axi auth`). */
+export interface QuotaAuth {
+  id: string;
+  name: string;
+  state: "found" | "expired" | "keychain" | "none";
+}
+
+export interface QuotaWin {
+  id: string;
+  label: string;
+  kind: string;
+  /** 0..1; left is null for a window that is a share of another one. */
+  left: number | null;
+  used: number | null;
+  resets_at: number | null;
+  /** Share of the window's time still to run, 0..1. */
+  time_left: number | null;
+  /** "ahead" = used faster than time passes, "behind" / "on_pace", "unknown". */
+  pace: string | null;
+  spend: string | null;
+}
+
+/** One provider account's plan limits, as quota-axi reported them. */
+export interface QuotaRow {
+  key: string;
+  id: string;
+  name: string;
+  plan: string | null;
+  account: string | null;
+  status: "fresh" | "stale" | "unavailable" | "auth_required" | "rate_limited" | "error" | string;
+  reason: string | null;
+  auth: string | null;
+  error: string | null;
+  refreshed_at: number | null;
+  windows: QuotaWin[];
+  credits: string | null;
+}
+
+/** A card in Meters: a connected provider account, and for Claude Code
+ *  the status-line meter too. */
+export interface Account {
+  key: string;
+  id: string;
+  name: string;
+  /** null until quota-axi has answered (or when Claude Code is connected
+   *  through its status line only). */
+  row: QuotaRow | null;
+  /** Through quota-axi (else: Claude Code's status line only). */
+  viaQuota: boolean;
 }
 
 /** One of the user's processes (procs.rs). */
@@ -96,6 +147,9 @@ const SYS_EVERY_MS = 2000;
 const HISTORY = 60;
 const AGENTS_EVERY_MS = 5000;
 const PROCS_EVERY_MS = 3000;
+/** quota-axi asks each provider's own endpoint: a few minutes apart is
+ *  plenty for plan limits, and gentle on their rate limits. */
+const QUOTA_EVERY_MS = 3 * 60_000;
 
 /** Local folders whose Claude Code sessions are worth reading: each local
  *  terminal's start folder (a worktree, say) and the open folder. */
@@ -123,7 +177,13 @@ class Meters {
   cpuHistory = $state<number[]>([]);
   providers = $state<Provider[] | null>(null);
   providersBusy = $state(false);
-  codex = $state<CodexLimits | null>(null);
+  quota = $state<QuotaStatus | null>(null);
+  quotaAuth = $state<QuotaAuth[] | null>(null);
+  quotaRows = $state<QuotaRow[]>([]);
+  /** When quota-axi last answered (ms), 0 = not yet. */
+  quotaAt = $state(0);
+  quotaErr = $state<string | null>(null);
+  quotaBusy = $state(false);
   /** Top processes, while the folded list is open. */
   procs = $state<ProcRow[] | null>(null);
   procsSupported = $state(true);
@@ -179,27 +239,86 @@ class Meters {
     }
   }
 
-  /** Codex needs nothing installed: connecting turns the reading of its
-   *  session files on, after checking that it is signed in. */
-  async connectCodex(on: boolean) {
-    if (on) {
-      await this.loadProviders();
-      const p = this.providers?.find((x) => x.id === "codex");
-      if (!p?.installed) throw new Error("Codex is not installed");
-      if (p.logged_in === false) throw new Error("Codex is not logged in: log in first");
-    } else {
-      this.codex = null;
-    }
-    await settings.setCodexMeter(on);
-  }
-
   isConnected(p: Provider): boolean {
-    return p.id === "claude" ? p.connected : settings.codexMeter;
+    return p.connected;
   }
 
-  /** Installed agents whose account is connected, in a fixed order. */
-  get accounts(): Provider[] {
-    return (this.providers ?? []).filter((p) => p.installed && this.isConnected(p));
+  nameOf(id: string): string {
+    return this.quota?.providers.find((p) => p.id === id)?.name ?? id;
+  }
+
+  /** The cards Meters shows: each connected provider account, in the order
+   *  connected, then Claude Code when only its status line is connected. */
+  get accounts(): Account[] {
+    const out: Account[] = [];
+    for (const id of settings.meterProviders) {
+      const rows = this.quotaRows.filter((r) => r.id === id);
+      if (rows.length) for (const row of rows) out.push({ key: row.key, id, name: row.name, row, viaQuota: true });
+      else out.push({ key: id, id, name: this.nameOf(id), row: null, viaQuota: true });
+    }
+    const claude = this.providers?.find((p) => p.id === "claude");
+    if (claude?.installed && claude.connected && !settings.meterProviders.includes("claude")) {
+      out.push({ key: "claude", id: "claude", name: claude.name, row: null, viaQuota: false });
+    }
+    return out;
+  }
+
+  async loadQuota() {
+    try {
+      this.quota = await invoke<QuotaStatus>("quota_status");
+    } catch (e) {
+      console.error("quota_status failed:", e);
+    }
+  }
+
+  /** Which providers have a login here: local files only, nothing sent. */
+  async loadQuotaAuth() {
+    if (!this.quota?.installed) return;
+    try {
+      this.quotaAuth = await invoke<QuotaAuth[]>("quota_auth");
+    } catch (e) {
+      // A check already running (Settings reopened): its answer will do.
+      if (String(e) !== "already running") this.quotaErr = String(e);
+    }
+  }
+
+  /** The connected providers' plan limits. quota-axi reuses a reading up to
+   *  60 s old, so a quick Refresh does not ask the vendors again. */
+  async readQuota() {
+    if (this.quotaBusy) return;
+    const ids = settings.meterProviders;
+    if (!ids.length) {
+      this.quotaRows = [];
+      return;
+    }
+    if (!this.quota) await this.loadQuota();
+    if (!this.quota?.installed) return;
+    this.quotaBusy = true;
+    try {
+      this.quotaRows = await invoke<QuotaRow[]>("quota_read", { providers: ids });
+      this.quotaAt = Date.now();
+      this.quotaErr = null;
+    } catch (e) {
+      // Another window's read is running: its answer will do.
+      if (String(e) !== "already running") this.quotaErr = String(e);
+    } finally {
+      this.quotaBusy = false;
+    }
+  }
+
+  async connectQuota(id: string, on: boolean) {
+    await settings.setMeterProvider(id, on);
+    if (on) await this.readQuota();
+    else this.quotaRows = this.quotaRows.filter((r) => r.id !== id);
+  }
+
+  /** One read that may show macOS's Keychain dialog; quota-axi keeps the
+   *  grant, so later reads use it. */
+  async allowKeychain(id: string) {
+    const rows = await invoke<QuotaRow[]>("quota_allow_keychain", { provider: id });
+    this.quotaRows = [...this.quotaRows.filter((r) => r.id !== id), ...rows];
+    await this.loadQuotaAuth();
+    return rows;
   }
 
   private procLeases = 0;
@@ -259,6 +378,7 @@ class Meters {
   private agentLeases = 0;
   private agentTimer: ReturnType<typeof setInterval> | undefined;
   private agentBusy = false;
+  private quotaTimer: ReturnType<typeof setInterval> | undefined;
 
   acquireSys(): () => void {
     this.sysLeases++;
@@ -315,9 +435,15 @@ class Meters {
     if (want && !this.agentTimer) {
       void this.readAgents();
       this.agentTimer = setInterval(() => void this.readAgents(), AGENTS_EVERY_MS);
+      // A reading younger than the period is still good: no new one on
+      // every reopen of the view.
+      if (Date.now() - this.quotaAt > QUOTA_EVERY_MS) void this.readQuota();
+      this.quotaTimer = setInterval(() => void this.readQuota(), QUOTA_EVERY_MS);
     } else if (!want && this.agentTimer) {
       clearInterval(this.agentTimer);
+      clearInterval(this.quotaTimer);
       this.agentTimer = undefined;
+      this.quotaTimer = undefined;
     }
   }
 
@@ -328,15 +454,12 @@ class Meters {
     const ids = terminal.sessions.filter((s) => !s.server).map((s) => s.id);
     this.agentBusy = true;
     try {
-      const codexOn = settings.codexMeter;
-      const [agents, termMeters, codex] = await Promise.all([
+      const [agents, termMeters] = await Promise.all([
         cwds.length ? invoke<AgentSession[]>("agent_usage", { cwds }) : Promise.resolve([]),
         ids.length ? invoke<TermMeter[]>("agent_meters", { ids }) : Promise.resolve([]),
-        codexOn ? invoke<CodexLimits | null>("codex_limits") : Promise.resolve(null),
       ]);
       this.agents = agents;
       this.termMeters = termMeters;
-      this.codex = codex;
       this.agentsAt = Date.now();
     } catch (e) {
       console.error("agent_usage failed:", e);

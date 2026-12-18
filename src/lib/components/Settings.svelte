@@ -10,7 +10,7 @@
   import { zoomIn, zoomOut, zoomReset } from "../tauri/zoom";
   import { invoke } from "@tauri-apps/api/core";
   import { ui } from "../stores/ui.svelte";
-  import { meters, type Provider } from "../stores/meters.svelte";
+  import { meters, type Provider, type QuotaAuth } from "../stores/meters.svelte";
   import { terminal } from "../stores/terminal.svelte";
   import type { TitlebarColor } from "../types";
 
@@ -169,12 +169,15 @@
     void loadVoice();
     // Runs the agents' status commands: only when this tab is shown.
     if (!meters.providers) void meters.loadProviders();
+    // Local only: quota-axi's install state, then which logins exist here.
+    void meters.loadQuota().then(() => meters.loadQuotaAuth());
   });
 
   // ---- agent accounts (plan limits in Meters) ------------------------------
-  const agentList = $derived((meters.providers ?? []).filter((p) => p.installed));
+  const claude = $derived(meters.providers?.find((p) => p.id === "claude" && p.installed) ?? null);
   let agentBusy = $state<string | null>(null);
   const planName = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  const humane = (s: string) => s.replace(/_/g, " ");
 
   function agentWho(p: Provider): string {
     if (p.logged_in === false) return "Not logged in";
@@ -182,19 +185,17 @@
     return parts.length ? parts.join(" · ") : p.logged_in ? "Logged in" : "";
   }
 
-  async function connectAgent(p: Provider, on: boolean) {
-    agentBusy = p.id;
+  async function connectStatusLine(p: Provider, on: boolean) {
+    agentBusy = "line";
     try {
-      if (p.id === "claude") await meters.connectClaude(on);
-      else await meters.connectCodex(on);
-      const msg = on
-        ? p.id === "claude"
-          ? "Claude Code connected: sessions started from now on show their plan limits in Meters (settings.json backup kept)."
-          : "Codex connected: its plan limits show in Meters."
-        : p.id === "claude"
-          ? "Claude Code disconnected: your own status line is back."
-          : "Codex disconnected.";
-      ui.flash(msg, "ok", 4500);
+      await meters.connectClaude(on);
+      ui.flash(
+        on
+          ? "Claude Code's status line connected: sessions started from now on show in Meters (settings.json backup kept)."
+          : "Claude Code's status line disconnected: your own status line is back.",
+        "ok",
+        4500,
+      );
     } catch (e) {
       ui.flash(e instanceof Error ? e.message : String(e));
     } finally {
@@ -208,6 +209,110 @@
     terminal.create(p.login_cmd, true);
     ui.flash(`Log in to ${p.name} in the new terminal, then connect it here.`, "ok", 5000);
     onClose();
+  }
+
+  // quota-axi: installed on request, then one row per provider it knows.
+  const q = $derived(meters.quota);
+  let qInstallBusy = $state(false);
+  let qNodeBusy = $state(false);
+  let qError = $state<string | null>(null);
+  // Also true when Settings was reopened while a job still runs.
+  const qInstalling = $derived(qInstallBusy || !!q?.installing);
+  const qNodeInstalling = $derived(qNodeBusy || !!q?.node_installing);
+  $effect(() => {
+    if (!qInstalling && !qNodeInstalling) return;
+    // Reopened mid-way: nothing here waits for the job, so follow it
+    // through the status until it ends.
+    const t = setInterval(() => {
+      if ((q?.installing && !qInstallBusy) || (q?.node_installing && !qNodeBusy)) void meters.loadQuota();
+    }, 1000);
+    return () => clearInterval(t);
+  });
+
+  async function quotaJob(job: "install" | "node") {
+    if (job === "install") qInstallBusy = true;
+    else qNodeBusy = true;
+    qError = null;
+    try {
+      const v = await invoke<string>(job === "install" ? "quota_install" : "quota_install_node");
+      await meters.loadQuota();
+      if (job === "install") {
+        await meters.loadQuotaAuth();
+        ui.flash(`quota-axi ${v} installed: connect the agents you use below.`, "ok", 4500);
+      } else {
+        ui.flash(`Node.js ${v} installed: now install quota-axi.`, "ok", 4500);
+      }
+    } catch (e) {
+      const msg = String(e);
+      if (msg === "stopped") ui.flash("Install stopped.", "ok");
+      else qError = msg;
+      await meters.loadQuota();
+    } finally {
+      qInstallBusy = false;
+      qNodeBusy = false;
+    }
+  }
+  const quotaStop = (job: "install" | "node") => void invoke("quota_setup_stop", { job });
+
+  async function quotaUninstall() {
+    qError = null;
+    try {
+      await invoke("quota_uninstall");
+      meters.quotaAuth = null;
+      meters.quotaRows = [];
+      await meters.loadQuota();
+      ui.flash("quota-axi removed, with its cache and Keychain grants.", "ok", 4000);
+    } catch (e) {
+      qError = String(e);
+    }
+  }
+
+  let showAll = $state(false);
+  const AUTH_ORDER = { found: 0, keychain: 1, expired: 2, none: 3 };
+  const AUTH_TEXT: Record<QuotaAuth["state"], string> = {
+    found: "Login found",
+    keychain: "Login in the macOS Keychain",
+    expired: "Login expired: the agent renews it when you next use it",
+    none: "Not set up on this computer",
+  };
+  const authRows = $derived.by(() => {
+    const list = [...(meters.quotaAuth ?? [])].sort((a, b) => AUTH_ORDER[a.state] - AUTH_ORDER[b.state]);
+    return showAll ? list : list.filter((a) => a.state !== "none" || settings.meterProviders.includes(a.id));
+  });
+  const hiddenCount = $derived(
+    (meters.quotaAuth ?? []).filter((a) => a.state === "none" && !settings.meterProviders.includes(a.id)).length,
+  );
+  const anyKeychain = $derived((meters.quotaAuth ?? []).some((a) => a.state === "keychain"));
+
+  async function connectQuota(a: QuotaAuth, on: boolean) {
+    agentBusy = a.id;
+    try {
+      await meters.connectQuota(a.id, on);
+      ui.flash(on ? `${a.name} connected: its plan limits show in Meters.` : `${a.name} disconnected.`, "ok", 3500);
+    } catch (e) {
+      ui.flash(e instanceof Error ? e.message : String(e));
+    } finally {
+      agentBusy = null;
+    }
+  }
+
+  async function allowKeychain(a: QuotaAuth) {
+    agentBusy = `kc:${a.id}`;
+    try {
+      const rows = await meters.allowKeychain(a.id);
+      const ok = rows.some((r) => r.status === "fresh");
+      if (ok) {
+        if (!settings.meterProviders.includes(a.id)) await meters.connectQuota(a.id, true);
+        ui.flash(`Keychain access allowed: ${a.name}'s plan limits show in Meters.`, "ok", 5000);
+      } else {
+        const why = rows[0]?.error;
+        ui.flash(why ? `${a.name}: ${humane(why)}.` : "Keychain access was not given.");
+      }
+    } catch (e) {
+      ui.flash(String(e));
+    } finally {
+      agentBusy = null;
+    }
   }
 
   // Companions attached to the bridge (playdown-remote and friends), polled
@@ -474,46 +579,141 @@
 
     <section>
       <h3>Agent accounts</h3>
-      <p class="muted small">Connect an account to see its plan limits, and the terminals that use it, in Meters.</p>
-      {#if !meters.providers}
-        <p class="muted small">Checking your agents…</p>
-      {:else if !agentList.length}
-        <p class="muted small">No Claude Code or Codex found on this computer.</p>
-      {/if}
-      {#each agentList as p (p.id)}
-        {@const on = meters.isConnected(p)}
-        {@const busy = agentBusy === p.id}
+      <p class="muted small">
+        Plan limits in Meters come from quota-axi, an open-source tool (MIT) that knows how Claude Code, Codex, Cursor,
+        GitHub Copilot, Z.AI and more report them. Playdown installs it in its own folder when you ask.
+      </p>
+      {#if q}
         <div class="setting-row">
           <span class="agent-who">
-            <span>{p.name}{#if on}<span class="state-badge ok">Connected</span>{/if}</span>
-            {#if agentWho(p)}<span class="muted small" title={agentWho(p)}>{agentWho(p)}</span>{/if}
+            <span>quota-axi{#if q.installed}<span class="state-badge ok">Installed</span>{/if}</span>
+            <span class="muted small">{q.installed ? `v${q.installed}, in ~/.playdown/tools` : `v${q.version}, about 5 MB from npm`}</span>
           </span>
-          {#if on}
-            <button class="btn-secondary" class:busy disabled={busy} onclick={() => connectAgent(p, false)}>
-              {busy ? "Disconnecting…" : "Disconnect"}
-            </button>
-          {:else if p.logged_in === false}
-            {#if p.login_cmd}
-              <button class="btn-primary" onclick={() => loginAgent(p)}>Log in</button>
+          {#if qInstalling}
+            <span class="voice-job">
+              <button class="btn-primary busy" disabled>Installing…</button>
+              <button class="link-btn" onclick={() => quotaStop("install")}>Stop</button>
+            </span>
+          {:else if q.installed}
+            <span class="voice-job">
+              {#if q.installed !== q.version && q.node_ok}
+                <button class="btn-primary" onclick={() => quotaJob("install")}>Update to {q.version}</button>
+              {/if}
+              <button class="btn-secondary" onclick={quotaUninstall}>Uninstall</button>
+            </span>
+          {:else if !q.node_ok}
+            {#if qNodeInstalling}
+              <span class="voice-job">
+                <button class="btn-primary busy" disabled>Installing Node.js…</button>
+                <button class="link-btn" onclick={() => quotaStop("node")}>Stop</button>
+              </span>
             {:else}
-              <span class="muted small">Run <code>codex login</code></span>
+              <button class="btn-primary" disabled={!q.brew} onclick={() => quotaJob("node")}>Install Node.js</button>
             {/if}
           {:else}
-            <button
-              class="btn-primary"
-              class:busy
-              disabled={busy || meters.providersBusy}
-              onclick={() => connectAgent(p, true)}
-            >
+            <button class="btn-primary" onclick={() => quotaJob("install")}>Install</button>
+          {/if}
+        </div>
+        {#if !q.installed}
+          <p class="muted small">
+            {#if qNodeInstalling}Homebrew is installing Node.js: this takes a few minutes.
+            {:else if !q.node_ok}quota-axi runs on Node.js 22.19 or newer{q.node ? ` (the newest found here is ${q.node})` : ""}.
+              {q.brew ? "Install Node.js uses Homebrew." : "Install it from nodejs.org, then reopen Settings."}
+            {:else if qInstalling}npm is installing quota-axi.
+            {:else}Install puts quota-axi {q.version} in ~/.playdown/tools; nothing in it runs at install time.{/if}
+          </p>
+        {/if}
+        {#if qError}<p class="muted small phone-error">{qError}</p>{/if}
+      {/if}
+
+      {#if q?.installed}
+        {#if !meters.quotaAuth}
+          <p class="muted small">Looking for agent logins on this computer…</p>
+        {/if}
+        {#each authRows as a (a.id)}
+          {@const on = settings.meterProviders.includes(a.id)}
+          {@const busy = agentBusy === a.id}
+          {@const kcBusy = agentBusy === `kc:${a.id}`}
+          <div class="setting-row">
+            <span class="agent-who">
+              <span>{a.name}{#if on}<span class="state-badge ok">Connected</span>{/if}</span>
+              <span class="muted small">{AUTH_TEXT[a.state]}</span>
+            </span>
+            <span class="voice-job">
+              {#if a.state === "keychain"}
+                <button class="btn-secondary" class:busy={kcBusy} disabled={!!agentBusy} onclick={() => allowKeychain(a)}>
+                  {kcBusy ? "Waiting for macOS…" : "Allow Keychain access"}
+                </button>
+              {/if}
+              {#if on}
+                <button class="btn-secondary" class:busy disabled={busy} onclick={() => connectQuota(a, false)}>Disconnect</button>
+              {:else if a.state !== "none"}
+                <button class="btn-primary" class:busy disabled={busy} onclick={() => connectQuota(a, true)}>Connect</button>
+              {/if}
+            </span>
+          </div>
+        {/each}
+        {#if meters.quotaAuth}
+          <p class="muted small">
+            {#if hiddenCount}
+              <button class="link-btn" onclick={() => (showAll = !showAll)}>
+                {showAll ? "Hide the ones not set up" : `Show all ${meters.quotaAuth.length} providers`}
+              </button>
+              ·
+            {/if}
+            <button class="link-btn" onclick={() => meters.loadQuotaAuth()}>Check again</button>
+          </p>
+        {/if}
+        {#if anyKeychain}
+          <p class="muted small">
+            Allow Keychain access lets quota-axi read that login from the macOS Keychain; macOS may ask first. If it
+            does, <b>Always Allow</b> stops it asking again, but from then on lets any program read that login through
+            macOS's <code>security</code> tool without asking; <b>Allow</b> asks again at every reading. Claude Code
+            does not need this: its status line below gives the same plan limits without the Keychain.
+          </p>
+        {/if}
+      {/if}
+      <p class="muted small">
+        What quota-axi does: it reads your agents' own logins on this computer and asks each provider's own usage
+        endpoint with them. Playdown gets only the result (what is left, reset times, plan and account), keeps it in
+        memory and sends nothing anywhere. It reads only the providers you connect, every few minutes while Meters is
+        shown, and never logs in or renews a login. Logins kept only in environment variables (API keys in a shell
+        profile) are not seen from Playdown.
+      </p>
+    </section>
+
+    <section>
+      <h3>Claude Code status line</h3>
+      <p class="muted small">
+        Context and cost per terminal in Meters, plus Claude Code's plan limits without quota-axi or the Keychain.
+      </p>
+      {#if !meters.providers}
+        <p class="muted small">Checking Claude Code…</p>
+      {:else if !claude}
+        <p class="muted small">Claude Code was not found on this computer.</p>
+      {:else}
+        {@const busy = agentBusy === "line"}
+        <div class="setting-row">
+          <span class="agent-who">
+            <span>{claude.name}{#if claude.connected}<span class="state-badge ok">Connected</span>{/if}</span>
+            {#if agentWho(claude)}<span class="muted small" title={agentWho(claude)}>{agentWho(claude)}</span>{/if}
+          </span>
+          {#if claude.connected}
+            <button class="btn-secondary" class:busy disabled={busy} onclick={() => connectStatusLine(claude, false)}>
+              {busy ? "Disconnecting…" : "Disconnect"}
+            </button>
+          {:else if claude.logged_in === false}
+            <button class="btn-primary" onclick={() => loginAgent(claude)}>Log in</button>
+          {:else}
+            <button class="btn-primary" class:busy disabled={busy || meters.providersBusy} onclick={() => connectStatusLine(claude, true)}>
               {busy ? "Connecting…" : "Connect"}
             </button>
           {/if}
         </div>
-      {/each}
+      {/if}
       <p class="muted small">
-        Claude Code: Connect adds Playdown's meter in front of your status line in <code>~/.claude/settings.json</code>
-        (a backup is kept; Disconnect puts it back). Codex: nothing is installed, its own session files are read while
-        Meters is shown. opencode keeps no plan limits, so it is not listed.
+        Connect adds Playdown's meter in front of your status line in <code>~/.claude/settings.json</code> (a backup is
+        kept; Disconnect puts it back).
         <button class="link-btn" class:busy={meters.providersBusy} disabled={meters.providersBusy} onclick={() => meters.loadProviders()}>
           {meters.providersBusy ? "Checking…" : "Check again"}
         </button>
