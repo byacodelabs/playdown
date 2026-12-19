@@ -7,6 +7,10 @@ import type { SessionState } from "./groups.svelte";
 
 const store = new LazyStore("settings.json");
 
+/** The agents that keep each extra login in a folder of its own. */
+export type FolderAgent = "claude" | "codex";
+export type AgentFolders = Record<FolderAgent, string[]>;
+
 // Per-window settings: each window (project) keeps its own folder, session, and
 // titlebar color. The default "main" window uses the bare keys (back-compat);
 // secondary windows suffix them so windows don't clobber each other. Everything
@@ -89,6 +93,9 @@ class Settings {
   /** Providers whose plan limits Meters shows through quota-axi (ids as
    *  quota-axi names them), connected one by one in Settings. */
   meterProviders = $state<string[]>([]);
+  /** Extra Claude Code / Codex accounts: one folder each (what
+   *  CLAUDE_CONFIG_DIR / CODEX_HOME point at), beside the default one. */
+  agentFolders = $state<AgentFolders>({ claude: [], codex: [] });
   /** Meters > Top processes: folded by default, so a kill button is never
    *  one stray click away; and what it ranks by. */
   procsOpen = $state(false);
@@ -161,6 +168,11 @@ class Settings {
       } else if ((await store.get<boolean>("codexMeter")) === true) {
         // Before quota-axi, Codex was the one provider with this switch.
         this.meterProviders = ["codex"];
+      }
+      const folders = await store.get<AgentFolders>("agentFolders");
+      if (folders && typeof folders === "object") {
+        const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+        this.agentFolders = { claude: list(folders.claude), codex: list(folders.codex) };
       }
       const procsOpen = await store.get<boolean>("procsOpen");
       if (typeof procsOpen === "boolean") this.procsOpen = procsOpen;
@@ -319,6 +331,12 @@ class Settings {
     const rest = this.meterProviders.filter((x) => x !== id);
     this.meterProviders = on ? [...rest, id] : rest;
     await this.persist("meterProviders", $state.snapshot(this.meterProviders));
+  }
+
+  async setAgentFolder(id: FolderAgent, path: string, on: boolean) {
+    const rest = this.agentFolders[id].filter((x) => x !== path);
+    this.agentFolders = { ...this.agentFolders, [id]: on ? [...rest, path] : rest };
+    await this.persist("agentFolders", $state.snapshot(this.agentFolders));
   }
 
   async setProcs(v: { open?: boolean; by?: "cpu" | "mem" }) {

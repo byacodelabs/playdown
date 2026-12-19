@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { settings, TITLEBAR_COLORS } from "../stores/settings.svelte";
+  import { settings, TITLEBAR_COLORS, type FolderAgent } from "../stores/settings.svelte";
+  import { folderTag, homeShort, loginCommand } from "../meters/accounts";
   import {
     keymap,
     ACTIONS,
@@ -171,6 +172,11 @@
     if (!meters.providers) void meters.loadProviders();
     // Local only: quota-axi's install state, then which logins exist here.
     void meters.loadQuota().then(() => meters.loadQuotaAuth());
+    // Folder names only: other accounts' folders already in the home folder.
+    void invoke<Record<FolderAgent, string[]>>("agent_folders_found").then(
+      (f) => (foundFolders = f),
+      () => {},
+    );
   });
 
   // ---- agent accounts (plan limits in Meters) ------------------------------
@@ -275,14 +281,74 @@
     expired: "Login expired: the agent renews it when you next use it",
     none: "Not set up on this computer",
   };
+  // One row per provider (its default account); extra accounts' folders
+  // are listed under Claude Code and Codex.
+  const defaultAuth = $derived((meters.quotaAuth ?? []).filter((a) => !a.folder));
+  const foldersOf = (id: string): string[] => (id === "claude" || id === "codex" ? settings.agentFolders[id] : []);
+  const shown = (a: QuotaAuth) =>
+    a.state !== "none" || settings.meterProviders.includes(a.id) || foldersOf(a.id).length > 0;
   const authRows = $derived.by(() => {
-    const list = [...(meters.quotaAuth ?? [])].sort((a, b) => AUTH_ORDER[a.state] - AUTH_ORDER[b.state]);
-    return showAll ? list : list.filter((a) => a.state !== "none" || settings.meterProviders.includes(a.id));
+    const list = [...defaultAuth].sort((a, b) => AUTH_ORDER[a.state] - AUTH_ORDER[b.state]);
+    return showAll ? list : list.filter(shown);
   });
-  const hiddenCount = $derived(
-    (meters.quotaAuth ?? []).filter((a) => a.state === "none" && !settings.meterProviders.includes(a.id)).length,
-  );
+  const hiddenCount = $derived(defaultAuth.filter((a) => !shown(a)).length);
   const anyKeychain = $derived((meters.quotaAuth ?? []).some((a) => a.state === "keychain"));
+
+  // ---- extra accounts (Claude Code, Codex): one folder each -----------------
+  let foundFolders = $state<Record<FolderAgent, string[]>>({ claude: [], codex: [] });
+  let addingFor = $state<FolderAgent | null>(null);
+  let addInput = $state("");
+  let addBusy = $state(false);
+  const FOLDER_TEXT: Record<QuotaAuth["state"], string> = {
+    found: "Login found",
+    keychain: "Login in the macOS Keychain",
+    expired: "Login expired: log in again",
+    none: "No login yet",
+  };
+  const folderAuth = (id: string, path: string) =>
+    meters.quotaAuth?.find((x) => x.id === id && x.folder === path) ?? null;
+  const suggested = (id: FolderAgent) => foundFolders[id].filter((f) => !settings.agentFolders[id].includes(f));
+
+  function startAdd(id: FolderAgent) {
+    addingFor = addingFor === id ? null : id;
+    addInput = "";
+  }
+
+  async function addFolder(id: FolderAgent, input: string) {
+    if (!input.trim()) return;
+    addBusy = true;
+    try {
+      const path = await meters.addFolder(id, input);
+      addingFor = null;
+      addInput = "";
+      const st = folderAuth(id, path)?.state;
+      ui.flash(
+        st === "found" || st === "keychain"
+          ? `${homeShort(path)} added: its plan limits show in Meters.`
+          : `${homeShort(path)} added. Press Log in next to it to sign in to that account.`,
+        "ok",
+        5000,
+      );
+    } catch (e) {
+      ui.flash(String(e));
+    } finally {
+      addBusy = false;
+    }
+  }
+
+  async function removeFolder(id: FolderAgent, path: string) {
+    await meters.removeFolder(id, path);
+    ui.flash(`${homeShort(path)} removed from Playdown. The folder and its login stay.`, "ok", 4000);
+  }
+
+  function loginFolder(id: FolderAgent, name: string, path: string) {
+    const cmd = loginCommand(id, path);
+    if (!cmd) return;
+    if (!settings.terminalOpen) void settings.setTerminalOpen(true);
+    terminal.create(cmd, true);
+    ui.flash(`Log in to ${name} (${folderTag(path)}) in the new terminal, then press Check again in Settings.`, "ok", 6000);
+    onClose();
+  }
 
   async function connectQuota(a: QuotaAuth, on: boolean) {
     agentBusy = a.id;
@@ -297,9 +363,9 @@
   }
 
   async function allowKeychain(a: QuotaAuth) {
-    agentBusy = `kc:${a.id}`;
+    agentBusy = `kc:${a.id}:${a.folder ?? ""}`;
     try {
-      const rows = await meters.allowKeychain(a.id);
+      const rows = await meters.allowKeychain(a.id, a.folder);
       const ok = rows.some((r) => r.status === "fresh");
       if (ok) {
         if (!settings.meterProviders.includes(a.id)) await meters.connectQuota(a.id, true);
@@ -633,7 +699,7 @@
         {#each authRows as a (a.id)}
           {@const on = settings.meterProviders.includes(a.id)}
           {@const busy = agentBusy === a.id}
-          {@const kcBusy = agentBusy === `kc:${a.id}`}
+          {@const kcBusy = agentBusy === `kc:${a.id}:`}
           <div class="setting-row">
             <span class="agent-who">
               <span>{a.name}{#if on}<span class="state-badge ok">Connected</span>{/if}</span>
@@ -647,17 +713,82 @@
               {/if}
               {#if on}
                 <button class="btn-secondary" class:busy disabled={busy} onclick={() => connectQuota(a, false)}>Disconnect</button>
-              {:else if a.state !== "none"}
+              {:else if a.state !== "none" || foldersOf(a.id).length}
                 <button class="btn-primary" class:busy disabled={busy} onclick={() => connectQuota(a, true)}>Connect</button>
               {/if}
             </span>
           </div>
+          {#if a.id === "claude" || a.id === "codex"}
+            {@const id = a.id as FolderAgent}
+            {#each settings.agentFolders[id] as path (path)}
+              {@const fa = folderAuth(id, path)}
+              {@const fkc = agentBusy === `kc:${id}:${path}`}
+              <div class="setting-row acct-row">
+                <span class="agent-who">
+                  <span title={path}>{homeShort(path)}</span>
+                  <span class="muted small">{fa ? FOLDER_TEXT[fa.state] : "Checking…"}</span>
+                </span>
+                <span class="voice-job">
+                  {#if fa?.state === "keychain"}
+                    <button class="btn-secondary" class:busy={fkc} disabled={!!agentBusy} onclick={() => allowKeychain(fa)}>
+                      {fkc ? "Waiting for macOS…" : "Allow Keychain access"}
+                    </button>
+                  {:else if fa && (fa.state === "none" || fa.state === "expired")}
+                    <button class="btn-primary" onclick={() => loginFolder(id, a.name, path)}>Log in</button>
+                  {/if}
+                  <button class="btn-secondary" onclick={() => removeFolder(id, path)}>Remove</button>
+                </span>
+              </div>
+            {/each}
+            {#if addingFor === id}
+              <div class="setting-row acct-row">
+                <span class="agent-who">
+                  <span>Another {a.name} account</span>
+                  <span class="muted small" title="A name makes that folder in your home folder; a path (~/… or /…) uses that folder as is.">
+                    work → ~/{id === "claude" ? ".claude" : ".codex"}-work, or a folder path
+                  </span>
+                </span>
+                <span class="voice-job">
+                  <input
+                    class="setting-input acct-input"
+                    bind:value={addInput}
+                    placeholder="work"
+                    spellcheck="false"
+                    onkeydown={(e) => {
+                      if (e.key === "Enter") void addFolder(id, addInput);
+                      if (e.key === "Escape") addingFor = null;
+                    }}
+                  />
+                  <button class="btn-primary" class:busy={addBusy} disabled={addBusy || !addInput.trim()} onclick={() => addFolder(id, addInput)}>
+                    Add
+                  </button>
+                </span>
+              </div>
+              {#each suggested(id) as path (path)}
+                <div class="setting-row acct-row">
+                  <span class="agent-who">
+                    <span title={path}>{homeShort(path)}</span>
+                    <span class="muted small">Found on this computer</span>
+                  </span>
+                  <button class="btn-secondary" disabled={addBusy} onclick={() => addFolder(id, path)}>Add</button>
+                </div>
+              {/each}
+            {/if}
+            <p class="muted small acct-add">
+              <button class="link-btn" onclick={() => startAdd(id)}>
+                {addingFor === id ? "Cancel" : `Add another ${a.name} account`}
+              </button>
+              {#if addingFor !== id && suggested(id).length}
+                <span>· {suggested(id).length} found on this computer</span>
+              {/if}
+            </p>
+          {/if}
         {/each}
         {#if meters.quotaAuth}
           <p class="muted small">
             {#if hiddenCount}
               <button class="link-btn" onclick={() => (showAll = !showAll)}>
-                {showAll ? "Hide the ones not set up" : `Show all ${meters.quotaAuth.length} providers`}
+                {showAll ? "Hide the ones not set up" : `Show all ${defaultAuth.length} providers`}
               </button>
               ·
             {/if}
@@ -668,8 +799,9 @@
           <p class="muted small">
             Allow Keychain access lets quota-axi read that login from the macOS Keychain; macOS may ask first. If it
             does, <b>Always Allow</b> stops it asking again, but from then on lets any program read that login through
-            macOS's <code>security</code> tool without asking; <b>Allow</b> asks again at every reading. Claude Code
-            does not need this: its status line below gives the same plan limits without the Keychain.
+            macOS's <code>security</code> tool without asking; <b>Allow</b> asks again at every reading. Each Claude Code
+            account has its own Keychain item, so each asks once. The default Claude Code account does not need this:
+            its status line below gives the same plan limits without the Keychain.
           </p>
         {/if}
       {/if}

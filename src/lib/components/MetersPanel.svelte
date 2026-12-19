@@ -15,6 +15,7 @@
     type QuotaWin,
   } from "../stores/meters.svelte";
   import { pct, gib, tokens, age, until, elapsed, health, bytes, cpuShare } from "../meters/format";
+  import { canLogin, folderTag, homeShort, loginCommand } from "../meters/accounts";
 
   // Readings run only while this view is shown.
   $effect(() => untrack(() => meters.acquireSys()));
@@ -185,11 +186,11 @@
   function windowsOf(a: Account): { rows: WindowRow[]; from: "quota" | "line" | null } {
     const q = a.row?.windows.map(quotaWindow) ?? [];
     if (q.length) return { rows: q, from: "quota" };
-    if (a.id === "claude" && claudeRows.length) return { rows: claudeRows, from: "line" };
+    // The status line runs in ~/.claude only: it speaks for the default account.
+    if (a.id === "claude" && !a.folder && claudeRows.length) return { rows: claudeRows, from: "line" };
     return { rows: [], from: null };
   }
 
-  const LOGIN: Record<string, string> = { claude: "claude auth login", codex: "codex login" };
   const humane = (s: string) => s.replace(/_/g, " ");
 
   /** The card's badge, and a line saying what to do when it is not live. */
@@ -213,7 +214,9 @@
       return {
         badge: "Keychain",
         tone: "warn",
-        note: "The login is in the macOS Keychain: allow access once in Settings, or connect Claude Code's status line there.",
+        note: a.folder
+          ? "The login is in the macOS Keychain: allow access once in Settings."
+          : "The login is in the macOS Keychain: allow access once in Settings, or connect Claude Code's status line there.",
         login: false,
         keychain: true,
       };
@@ -224,24 +227,25 @@
       badge: expired ? "Log in" : "Unavailable",
       tone: "warn",
       note: r.error ? cap(humane(r.error)) + "." : expired ? `Log in to ${a.name} again.` : null,
-      login: expired && a.id in LOGIN,
+      login: expired && canLogin(a.id),
       keychain: false,
     };
   }
 
-  function login(id: string, name: string) {
-    const cmd = LOGIN[id];
+  function login(a: Account) {
+    const cmd = loginCommand(a.id, a.folder);
     if (!cmd) return;
     if (!settings.terminalOpen) void settings.setTerminalOpen(true);
     terminal.create(cmd, true);
-    ui.flash(`Log in to ${name} in the new terminal, then press Refresh in Meters.`, "ok", 4000);
+    ui.flash(`Log in to ${a.name} in the new terminal, then press Refresh in Meters.`, "ok", 4000);
   }
 
   /** Accounts are connected in Settings, so there is one place to manage them. */
   const manage = () => (ui.settingsTab = "terminal");
   function who(a: Account): string {
     const r: QuotaRow | null = a.row;
-    const claude = a.id === "claude" ? meters.providers?.find((p) => p.id === "claude") : null;
+    // `claude auth status` reads ~/.claude: the default account's.
+    const claude = a.id === "claude" && !a.folder ? meters.providers?.find((p) => p.id === "claude") : null;
     const account = r?.account ?? claude?.account;
     const plan = r?.plan ?? claude?.plan;
     return [account, plan && planName(plan)].filter(Boolean).join(" · ");
@@ -452,14 +456,16 @@
     {@const label = who(a)}
     <div class="mt-card">
       <div class="mt-card-head">
-        <span class="mt-prov">{a.name}</span>
+        <span class="mt-prov">
+          {a.name}{#if a.folder}<span class="mt-tag" title={homeShort(a.folder)}>{folderTag(a.folder)}</span>{/if}
+        </span>
         <span class="mt-badge {st.tone}">{#if st.tone === "live"}<span class="mt-dot"></span>{/if}{st.badge}</span>
       </div>
       {#if label}<div class="mt-acct" title={label}>{label}</div>{/if}
       {#each win.rows as w (w.name)}{@render windowRow(w)}{/each}
       {#if st.note}<div class="mt-note">{st.note}</div>{/if}
       {#if st.login}
-        <button class="btn-primary mt-cta" onclick={() => login(a.id, a.name)}>Log in to {a.name}</button>
+        <button class="btn-primary mt-cta" onclick={() => login(a)}>Log in to {a.name}</button>
       {:else if st.keychain}
         <button class="btn-primary mt-cta" onclick={manage}>Open Settings</button>
       {/if}
@@ -473,7 +479,7 @@
       {:else if a.row?.credits}
         <div class="mt-card-foot"><span>{a.row.credits}</span></div>
       {/if}
-      {#if a.id === "claude" && termRows.length}
+      {#if a.id === "claude" && !a.folder && termRows.length}
         <div class="mt-card-sub">Terminals</div>
         {#each termRows as { m, name } (m.id)}
           {@const share = m.context_used != null && m.context_size ? m.context_used / m.context_size : null}

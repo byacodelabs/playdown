@@ -22,11 +22,16 @@
 //!   quota-axi the user runs on their own, and Uninstall removes them;
 //! - every run is a stoppable job in its own process group: a timeout or
 //!   Playdown quitting also ends anything it started.
+//!
+//! Several accounts: Claude Code and Codex keep each extra login in its own
+//! folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`). The user adds those folders
+//! in Settings; quota-axi gets them through its own opt-in variables and
+//! reports one lane per folder, which `--full` names by path.
 
 use crate::proc::{failure_text, find_tool, home, last_lines, Job};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -254,6 +259,19 @@ fn child_path(node: &Node) -> std::ffi::OsString {
 
 fn quota_cmd(node: &Node, dir: &Path, args: &[&str]) -> Result<Command, String> {
     let mut c = Command::new(&node.path);
+    // Playdown started from a shell may carry the user's own selectors;
+    // without them "the default account" is always ~/.claude and ~/.codex,
+    // as Settings shows it, and only the folders set here are added.
+    for var in [
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+        "CODEX_HOME",
+        "QUOTA_AXI_CLAUDE_PROFILES",
+        "QUOTA_AXI_CODEX_HOMES",
+        "QUOTA_AXI_CLAUDE_SWAP",
+    ] {
+        c.env_remove(var);
+    }
     c.arg(entry(dir))
         .args(args)
         .env("PATH", child_path(node))
@@ -434,6 +452,193 @@ pub fn shutdown() {
     }
 }
 
+// ---- extra accounts: one folder per login ------------------------------------
+
+/// The agents that keep each login in a folder of its own: the variable
+/// that selects it, quota-axi's list variable for extra ones, and the
+/// default folder's name in the home folder.
+fn folder_vars(id: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match id {
+        "claude" => Some(("CLAUDE_CONFIG_DIR", "QUOTA_AXI_CLAUDE_PROFILES", ".claude")),
+        "codex" => Some(("CODEX_HOME", "QUOTA_AXI_CODEX_HOMES", ".codex")),
+        _ => None,
+    }
+}
+
+/// Extra account folders, each a raw absolute path: Claude Code names the
+/// Keychain item after the exact text of `CLAUDE_CONFIG_DIR`, so the same
+/// text goes to the login command and to quota-axi.
+#[derive(Deserialize, Default, Clone, Debug)]
+pub struct Folders {
+    #[serde(default)]
+    claude: Vec<String>,
+    #[serde(default)]
+    codex: Vec<String>,
+}
+
+/// A handful is plenty, and keeps the command line short.
+const MAX_FOLDERS: usize = 8;
+
+impl Folders {
+    fn of(&self, id: &str) -> &[String] {
+        match id {
+            "claude" => &self.claude,
+            "codex" => &self.codex,
+            _ => &[],
+        }
+    }
+
+    /// Only well-formed, non-default folders, each once, so nothing else
+    /// reaches a child's environment.
+    fn checked(self, home: &Path) -> Folders {
+        let keep = |id: &str, list: Vec<String>| {
+            let mut out: Vec<String> = Vec::new();
+            for f in list {
+                if out.len() < MAX_FOLDERS && valid_folder(id, &f, home) && !out.contains(&f) {
+                    out.push(f);
+                }
+            }
+            out
+        };
+        Folders {
+            claude: keep("claude", self.claude),
+            codex: keep("codex", self.codex),
+        }
+    }
+}
+
+fn is_default_folder(id: &str, path: &Path, home: &Path) -> bool {
+    folder_vars(id).is_some_and(|(_, _, d)| path == home.join(d))
+}
+
+/// Absolute, plain parts only, and none of the characters that would split
+/// quota-axi's list (`:`) or break the quoted login command (`'`).
+fn valid_folder(id: &str, path: &str, home: &Path) -> bool {
+    let p = Path::new(path);
+    folder_vars(id).is_some()
+        && path.starts_with('/')
+        && path.len() <= 512
+        && !path.ends_with('/')
+        && !path.contains("//")
+        && !path
+            .chars()
+            .any(|c| c.is_control() || c == ':' || c == '\'')
+        && p.components()
+            .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+        && !is_default_folder(id, p, home)
+}
+
+/// "work" -> ~/.claude-work (or ~/.codex-work); "~/x" and "/x" are taken
+/// as paths.
+fn resolve_folder(id: &str, input: &str, home: &Path) -> Result<String, String> {
+    let (_, _, default) = folder_vars(id).ok_or("This agent has one account per computer.")?;
+    let input = input.trim();
+    let raw = if let Some(rest) = input.strip_prefix("~/") {
+        home.join(rest)
+    } else if input.starts_with('/') {
+        PathBuf::from(input)
+    } else if !input.is_empty()
+        && input.len() <= 40
+        && !input.starts_with('.')
+        && input
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        home.join(format!("{default}-{input}"))
+    } else {
+        return Err("Use a short name (letters, digits, - or _) or a folder path.".into());
+    };
+    // Rebuilt from its parts: no "//", "./" or trailing "/" in the stored text.
+    let mut clean = PathBuf::new();
+    for c in raw.components() {
+        match c {
+            Component::RootDir | Component::Normal(_) => clean.push(c),
+            Component::CurDir => {}
+            _ => return Err("Use a folder path without \"..\".".into()),
+        }
+    }
+    if is_default_folder(id, &clean, home) {
+        return Err(format!(
+            "~/{default} is the default account: it is already there."
+        ));
+    }
+    let text = clean.to_str().ok_or("Use a folder path in plain text.")?;
+    if !valid_folder(id, text, home) {
+        return Err("Use a folder path without \":\" or quotes.".into());
+    }
+    Ok(text.to_string())
+}
+
+/// Resolve, then make sure the folder exists (private to the user): Codex
+/// refuses a `CODEX_HOME` that is not there.
+fn add_folder(id: &str, input: &str, home: &Path) -> Result<String, String> {
+    let path = resolve_folder(id, input, home)?;
+    match std::fs::metadata(&path) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return Err(format!("{path} is a file, not a folder.")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut b = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                b.mode(0o700);
+            }
+            b.create(&path)
+                .map_err(|e| format!("Could not create {path}: {e}"))?;
+        }
+        Err(e) => return Err(format!("Could not open {path}: {e}")),
+    }
+    Ok(path)
+}
+
+/// Settings ▸ Add account.
+#[tauri::command]
+pub fn agent_folder_add(provider: String, input: String) -> Result<String, String> {
+    add_folder(&provider, &input, &home().ok_or("No home folder.")?)
+}
+
+#[derive(Serialize, Default, Debug, PartialEq)]
+pub struct FoundFolders {
+    claude: Vec<String>,
+    codex: Vec<String>,
+}
+
+/// Folders next to the default ones that an agent already uses for a login
+/// (`~/.claude-work` holding `.claude.json`, `~/.codex-work` holding
+/// `auth.json`), offered as one-click adds. Names and presence only: no file
+/// is opened.
+fn found_in(home: &Path) -> FoundFolders {
+    let mut out = FoundFolders::default();
+    let Ok(entries) = std::fs::read_dir(home) else {
+        return out;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let path = home.join(name);
+        let (list, marker) = if name.starts_with(".claude-") || name.starts_with(".claude_") {
+            (&mut out.claude, ".claude.json")
+        } else if name.starts_with(".codex-") || name.starts_with(".codex_") {
+            (&mut out.codex, "auth.json")
+        } else {
+            continue;
+        };
+        if path.is_dir() && path.join(marker).exists() {
+            if let Some(p) = path.to_str() {
+                list.push(p.to_string());
+            }
+        }
+    }
+    out.claude.sort();
+    out.codex.sort();
+    out
+}
+
+#[tauri::command]
+pub fn agent_folders_found() -> FoundFolders {
+    home().map(|h| found_in(&h)).unwrap_or_default()
+}
+
 // ---- which providers are set up here (local only) ---------------------------
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -444,6 +649,8 @@ pub struct AuthRow {
     /// renews it when next used); "keychain": in a secure store quota-axi
     /// may read only after a grant; "none": not set up on this computer.
     state: &'static str,
+    /// An extra account's folder; None for the default account.
+    folder: Option<String>,
 }
 
 fn auth_state(sources: &[Value]) -> &'static str {
@@ -494,21 +701,44 @@ fn parse_auth(raw: &[u8]) -> Option<Vec<AuthRow>> {
                 id: id.to_string(),
                 name: name.to_string(),
                 state,
+                folder: None,
             }),
         }
     }
     Some(out)
 }
 
+/// Every provider's default login, then each extra account folder's (one
+/// short run per folder, with the agent's own variable pointing at it).
 #[tauri::command]
-pub async fn quota_auth() -> Result<Vec<AuthRow>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+pub async fn quota_auth(folders: Option<Folders>) -> Result<Vec<AuthRow>, String> {
+    let home = home().ok_or("No home folder.")?;
+    let folders = folders.unwrap_or_default().checked(&home);
+    tauri::async_runtime::spawn_blocking(move || {
         let (node, dir) = ready()?;
-        let out = AUTH.run(
-            &mut quota_cmd(&node, &dir, &["auth", "--json"])?,
-            AUTH_TIMEOUT,
-        )?;
-        parse_auth(&out.stdout).ok_or_else(|| last_lines(&failure_text(&out), 3))
+        let run = |args: &[&str], var: Option<(&str, &str)>| {
+            let mut cmd = quota_cmd(&node, &dir, args)?;
+            if let Some((k, v)) = var {
+                cmd.env(k, v);
+            }
+            let out = AUTH.run(&mut cmd, AUTH_TIMEOUT)?;
+            parse_auth(&out.stdout).ok_or_else(|| last_lines(&failure_text(&out), 3))
+        };
+        let mut rows = run(&["auth", "--json"], None)?;
+        for id in ["claude", "codex"] {
+            let Some((var, _, _)) = folder_vars(id) else {
+                continue;
+            };
+            for f in folders.of(id) {
+                for mut r in run(&["auth", "--json", "--provider", id], Some((var, f)))? {
+                    if r.id == id {
+                        r.folder = Some(f.clone());
+                        rows.push(r);
+                    }
+                }
+            }
+        }
+        Ok(rows)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -556,6 +786,10 @@ pub struct QuotaRow {
     windows: Vec<QuotaWin>,
     /// "$12.40 left" for prepaid balances.
     credits: Option<String>,
+    /// The extra account folder this lane reads; None for the default one.
+    folder: Option<String>,
+    /// No login there at all (quota-axi's `notSetUp`).
+    not_set_up: bool,
 }
 
 /// "2026-12-18T09:15:00.123Z" or "…+07:00" -> epoch seconds.
@@ -633,7 +867,9 @@ fn parse_window(w: &Value) -> Option<QuotaWin> {
 
 /// The report, cut down to what Meters shows. A provider Playdown does not
 /// know (a newer quota-axi) is skipped rather than guessed at.
-fn parse_report(raw: &[u8]) -> Option<Vec<QuotaRow>> {
+/// `folders` are the extra account folders the read was given: a lane is
+/// matched to one by the path `--full` names (`accountLocator`).
+fn parse_report(raw: &[u8], folders: &Folders) -> Option<Vec<QuotaRow>> {
     let v: Value = serde_json::from_slice(raw).ok()?;
     let mut out = Vec::new();
     for p in v.get("providers")?.as_array()? {
@@ -666,6 +902,28 @@ fn parse_report(raw: &[u8]) -> Option<Vec<QuotaRow>> {
             Some(k) => format!("{id}:{k}"),
             None => id.to_string(),
         };
+        let mine = folders.of(id);
+        let first_key = p
+            .get("accountKeys")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_str);
+        let folder = match p
+            .get("accountLocator")
+            .and_then(|l| l.get("path"))
+            .and_then(Value::as_str)
+        {
+            Some(path) => mine.iter().find(|f| *f == path).cloned(),
+            // A lone lane names no locator; for Codex a listed home's key
+            // still tells it apart from the default "codex-home".
+            None if id == "codex"
+                && mine.len() == 1
+                && first_key.is_some_and(|k| k.starts_with("codex-home:")) =>
+            {
+                Some(mine[0].clone())
+            }
+            None => None,
+        };
         out.push(QuotaRow {
             key,
             id: id.to_string(),
@@ -683,6 +941,8 @@ fn parse_report(raw: &[u8]) -> Option<Vec<QuotaRow>> {
                 .map(|ws| ws.iter().filter_map(parse_window).collect())
                 .unwrap_or_default(),
             credits,
+            folder,
+            not_set_up: p.get("notSetUp").and_then(Value::as_bool) == Some(true),
         });
     }
     Some(out)
@@ -698,31 +958,65 @@ fn known(ids: &[String]) -> Vec<&'static str> {
         .collect()
 }
 
+/// One quota-axi report. `--full` adds what Meters needs to tell accounts
+/// apart (email, and which folder a lane reads); it stays in memory.
 fn read(
     ids: &[&str],
     extra: &[&str],
+    folders: &Folders,
+    env: &[(&str, &str)],
     job: &Job,
     timeout: Duration,
 ) -> Result<Vec<QuotaRow>, String> {
     let (node, dir) = ready()?;
     let list = ids.join(",");
-    let mut args = vec!["--json", "--no-credential-refresh", "--provider", &list];
+    let mut args = vec![
+        "--json",
+        "--full",
+        "--no-credential-refresh",
+        "--provider",
+        &list,
+    ];
     args.extend_from_slice(extra);
-    let out = job.run(&mut quota_cmd(&node, &dir, &args)?, timeout)?;
+    let mut cmd = quota_cmd(&node, &dir, &args)?;
+    for id in ids {
+        if let Some((_, list_var, _)) = folder_vars(id) {
+            if !folders.of(id).is_empty() {
+                cmd.env(list_var, folders.of(id).join(":"));
+            }
+        }
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = job.run(&mut cmd, timeout)?;
     // Exit 1 means every provider failed; the report is still printed.
-    parse_report(&out.stdout).ok_or_else(|| last_lines(&failure_text(&out), 3))
+    parse_report(&out.stdout, folders).ok_or_else(|| last_lines(&failure_text(&out), 3))
 }
 
 /// Meters: the connected providers' plan limits. A reading at most 60 s old
 /// is reused rather than asking the vendor again.
 #[tauri::command]
-pub async fn quota_read(providers: Vec<String>) -> Result<Vec<QuotaRow>, String> {
+pub async fn quota_read(
+    providers: Vec<String>,
+    folders: Option<Folders>,
+) -> Result<Vec<QuotaRow>, String> {
     let ids = known(&providers);
     if ids.is_empty() {
         return Ok(Vec::new());
     }
+    let folders = folders
+        .unwrap_or_default()
+        .checked(&home().ok_or("No home folder.")?);
     tauri::async_runtime::spawn_blocking(move || {
-        read(&ids, &["--max-age", "60"], &READ, READ_TIMEOUT)
+        read(
+            &ids,
+            &["--max-age", "60"],
+            &folders,
+            &[],
+            &READ,
+            READ_TIMEOUT,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -730,21 +1024,39 @@ pub async fn quota_read(providers: Vec<String>) -> Result<Vec<QuotaRow>, String>
 
 /// Settings ▸ Allow Keychain access: one read that may show macOS's
 /// Keychain dialog. quota-axi remembers the grant (under ~/.playdown) and
-/// reads the Keychain on later calls without asking again.
+/// reads the Keychain on later calls without asking again. Each Claude Code
+/// account has its own Keychain item, so an extra account's folder is
+/// granted on its own, selected as the agent selects it.
 #[tauri::command]
-pub async fn quota_allow_keychain(provider: String) -> Result<Vec<QuotaRow>, String> {
+pub async fn quota_allow_keychain(
+    provider: String,
+    folder: Option<String>,
+) -> Result<Vec<QuotaRow>, String> {
     let id = KEYCHAIN
         .iter()
         .find(|k| **k == provider)
         .copied()
         .ok_or("this provider keeps no token in the Keychain")?;
+    let home = home().ok_or("No home folder.")?;
+    let var = match &folder {
+        Some(f) if valid_folder(id, f, &home) => folder_vars(id).map(|(v, _, _)| (v, f.clone())),
+        Some(_) => return Err("Not an account folder Playdown can use.".into()),
+        None => None,
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        read(
+        let env: Vec<(&str, &str)> = var.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let mut rows = read(
             &[id],
             &["--allow-keychain-prompt", "--max-age", "0"],
+            &Folders::default(),
+            &env,
             &GRANT,
             GRANT_TIMEOUT,
-        )
+        )?;
+        for r in &mut rows {
+            r.folder.clone_from(&folder);
+        }
+        Ok(rows)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -817,7 +1129,7 @@ mod tests {
            "state":{"status":"auth_required","stale":false,"reason":"keychain_access_required","error":"keychain_prompt_required"}},
           {"provider":"openrouter","windows":[],"credits":{"remaining":12.4,"unit":"usd"},"state":{"status":"fresh","stale":false}}
         ]}"#;
-        let rows = parse_report(raw).unwrap();
+        let rows = parse_report(raw, &Folders::default()).unwrap();
         assert_eq!(rows.len(), 3);
         let z = &rows[0];
         assert_eq!(
@@ -838,12 +1150,155 @@ mod tests {
         let raw = br#"{"schemaVersion":6,"providers":[
           {"provider":"codex","accountKey":"work","windows":[],"state":{"status":"fresh"}},
           {"provider":"codex","accountKey":"home","windows":[],"state":{"status":"fresh"}}]}"#;
-        let keys: Vec<String> = parse_report(raw)
+        let keys: Vec<String> = parse_report(raw, &Folders::default())
             .unwrap()
             .into_iter()
             .map(|r| r.key)
             .collect();
         assert_eq!(keys, ["codex:work", "codex:home"]);
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("pd-quota-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn account_folders_from_names_and_paths() {
+        let home = Path::new("/Users/me");
+        let ok = |id: &str, input: &str| resolve_folder(id, input, home);
+        assert_eq!(ok("claude", "work").unwrap(), "/Users/me/.claude-work");
+        assert_eq!(ok("codex", " team_2 ").unwrap(), "/Users/me/.codex-team_2");
+        assert_eq!(
+            ok("claude", "~/accounts/c1/").unwrap(),
+            "/Users/me/accounts/c1"
+        );
+        assert_eq!(
+            ok("codex", "/Volumes/x//codex-b").unwrap(),
+            "/Volumes/x/codex-b"
+        );
+        assert_eq!(ok("claude", "/a/./b").unwrap(), "/a/b");
+        for bad in [
+            "",
+            ".hidden",
+            "a b",
+            "../x",
+            "/a/../b",
+            "/a:b",
+            "/it's",
+            "~/.claude",
+            "/Users/me/.claude/",
+        ] {
+            assert!(ok("claude", bad).is_err(), "{bad:?} should be refused");
+        }
+        assert!(ok("codex", "~/.codex").is_err());
+        assert!(ok("cursor", "work").is_err());
+        // Only what resolve_folder would produce gets through to a child.
+        let f = Folders {
+            claude: vec![
+                "/Users/me/.claude-work".into(),
+                "/Users/me/.claude-work".into(),
+                "/Users/me/.claude".into(),
+                "relative".into(),
+                "/a:b".into(),
+                "/x/".into(),
+            ],
+            codex: vec!["/Users/me/.codex-2".into()],
+        }
+        .checked(home);
+        assert_eq!(f.claude, ["/Users/me/.claude-work"]);
+        assert_eq!(f.codex, ["/Users/me/.codex-2"]);
+    }
+
+    #[test]
+    fn adding_a_folder_creates_it_privately() {
+        let home = scratch("add");
+        let p = add_folder("codex", "work", &home).unwrap();
+        assert_eq!(Path::new(&p), home.join(".codex-work"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&p).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        // Adding it again keeps it; a file in the way is refused.
+        assert_eq!(add_folder("codex", "work", &home).unwrap(), p);
+        std::fs::write(home.join(".claude-file"), "").unwrap();
+        assert!(add_folder("claude", "file", &home).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn finds_folders_that_hold_a_login() {
+        let home = scratch("found");
+        for d in [
+            ".claude-work",
+            ".claude-old",
+            ".codex-team",
+            ".codex",
+            ".claude",
+            ".codexbar",
+        ] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        std::fs::write(home.join(".claude-work/.claude.json"), "").unwrap();
+        std::fs::write(home.join(".codex-team/auth.json"), "").unwrap();
+        std::fs::write(home.join(".codex/auth.json"), "").unwrap();
+        std::fs::write(home.join(".claude-x"), "").unwrap();
+        let f = found_in(&home);
+        let rel = |l: &[String]| -> Vec<String> {
+            l.iter()
+                .map(|p| {
+                    Path::new(p)
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect()
+        };
+        assert_eq!(rel(&f.claude), [".claude-work"]);
+        assert_eq!(rel(&f.codex), [".codex-team"]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn lanes_map_to_their_account_folders() {
+        // The shape quota-axi 0.1.74 prints with --full and two folders.
+        let raw = br#"{"schemaVersion":6,"providers":[
+          {"provider":"claude","accountKey":"profile:db85","accountKeys":["profile:db85"],
+           "accountLocator":{"kind":"config-dir","path":"/Users/me/.claude","keychainService":"Claude Code-credentials"},
+           "account":{"email":"me@home.dev"},"notSetUp":false,"windows":[],"state":{"status":"fresh"}},
+          {"provider":"claude","accountKey":"profile:254c","accountKeys":["profile:254c"],
+           "accountLocator":{"kind":"config-dir","path":"/Users/me/.claude-work","keychainService":"Claude Code-credentials-a2caf432"},
+           "notSetUp":true,"windows":[],"state":{"status":"auth_required"}},
+          {"provider":"codex","accountKey":"codex-home:144b","accountKeys":["codex-home:144b"],"windows":[],"state":{"status":"fresh"}}
+        ]}"#;
+        let folders = Folders {
+            claude: vec!["/Users/me/.claude-work".into()],
+            codex: vec!["/Users/me/.codex-work".into()],
+        };
+        let rows = parse_report(raw, &folders).unwrap();
+        let got: Vec<(&str, Option<&str>, bool)> = rows
+            .iter()
+            .map(|r| (r.key.as_str(), r.folder.as_deref(), r.not_set_up))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("claude:profile:db85", None, false),
+                ("claude:profile:254c", Some("/Users/me/.claude-work"), true),
+                // A lone Codex lane with a listed home's key: that home.
+                (
+                    "codex:codex-home:144b",
+                    Some("/Users/me/.codex-work"),
+                    false
+                ),
+            ]
+        );
+        assert_eq!(rows[0].account.as_deref(), Some("me@home.dev"));
     }
 
     /// The real thing, end to end: npm install, auth, a quota read, uninstall.
@@ -867,9 +1322,9 @@ mod tests {
         assert_eq!(block_on(quota_install()).unwrap(), VERSION);
         assert_eq!(installed_in(&tool_dir().unwrap()).as_deref(), Some(VERSION));
         assert!(!tool_dir().unwrap().with_extension("part").exists());
-        let auth = block_on(quota_auth()).unwrap();
+        let auth = block_on(quota_auth(None)).unwrap();
         assert_eq!(auth.len(), PROVIDERS.len());
-        let rows = block_on(quota_read(vec!["zai".into(), "codex".into()])).unwrap();
+        let rows = block_on(quota_read(vec!["zai".into(), "codex".into()], None)).unwrap();
         for r in &rows {
             eprintln!("{} {} {:?} {:?}", r.id, r.status, r.reason, r.error);
         }
@@ -877,6 +1332,38 @@ mod tests {
             rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
             ["codex", "zai"]
         );
+        // Extra accounts: one folder each, reported as their own lanes and
+        // matched back to the folder (no login there, so nothing is sent).
+        let home = home().unwrap();
+        let folders = Folders {
+            claude: vec![add_folder("claude", "work", &home).unwrap()],
+            codex: vec![add_folder("codex", "team", &home).unwrap()],
+        };
+        let auth = block_on(quota_auth(Some(folders.clone()))).unwrap();
+        let extra: Vec<(&str, &str)> = auth
+            .iter()
+            .filter(|r| r.folder.is_some())
+            .map(|r| (r.id.as_str(), r.state))
+            .collect();
+        assert_eq!(extra, [("claude", "none"), ("codex", "none")]);
+        let rows = block_on(quota_read(
+            vec!["claude".into(), "codex".into()],
+            Some(folders.clone()),
+        ))
+        .unwrap();
+        for r in &rows {
+            eprintln!(
+                "{} {:?} {} {} {:?}",
+                r.key, r.folder, r.status, r.not_set_up, r.error
+            );
+        }
+        for (id, f) in [("claude", &folders.claude[0]), ("codex", &folders.codex[0])] {
+            let lane = rows
+                .iter()
+                .find(|r| r.id == id && r.folder.as_ref() == Some(f))
+                .unwrap_or_else(|| panic!("no {id} lane for {f}"));
+            assert!(lane.not_set_up && lane.windows.is_empty());
+        }
         assert!(
             cache_dir().unwrap().exists(),
             "quota-axi's cache stays under ~/.playdown"

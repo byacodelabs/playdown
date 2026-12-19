@@ -678,6 +678,8 @@ pub fn run() {
             quota::quota_auth,
             quota::quota_read,
             quota::quota_allow_keychain,
+            quota::agent_folder_add,
+            quota::agent_folders_found,
             is_dir,
             read_file,
             write_file,

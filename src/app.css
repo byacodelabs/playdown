@@ -3070,6 +3070,17 @@ button.busy::before {
   font-weight: 600;
   color: var(--text);
 }
+/* An extra account's folder name ("work"), beside the agent's name. */
+.mt-tag {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 500;
+  vertical-align: 1px;
+}
 .mt-badge {
   display: inline-flex;
   align-items: center;
@@ -3272,6 +3283,18 @@ button.busy::before {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* Settings > Agent accounts: an extra account's folder, under its agent. */
+.acct-row {
+  padding-left: 14px;
+  border-left: 2px solid var(--border);
+  margin-left: 2px;
+}
+.acct-add {
+  margin: 2px 0 8px 18px;
+}
+.acct-input {
+  width: 140px;
 }
 .mt-card-foot {
   display: flex;

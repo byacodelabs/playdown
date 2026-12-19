@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { terminal } from "./terminal.svelte";
 import { workspace } from "./workspace.svelte";
-import { settings } from "./settings.svelte";
+import { settings, type FolderAgent } from "./settings.svelte";
 import { splitRemote } from "../tauri/fs";
 
 export interface SysSample {
@@ -80,6 +80,8 @@ export interface QuotaAuth {
   id: string;
   name: string;
   state: "found" | "expired" | "keychain" | "none";
+  /** An extra account's folder; null for the default account. */
+  folder: string | null;
 }
 
 export interface QuotaWin {
@@ -111,6 +113,10 @@ export interface QuotaRow {
   refreshed_at: number | null;
   windows: QuotaWin[];
   credits: string | null;
+  /** The extra account folder this lane reads; null for the default one. */
+  folder: string | null;
+  /** No login there at all. */
+  not_set_up: boolean;
 }
 
 /** A card in Meters: a connected provider account, and for Claude Code
@@ -124,6 +130,8 @@ export interface Account {
   row: QuotaRow | null;
   /** Through quota-axi (else: Claude Code's status line only). */
   viaQuota: boolean;
+  /** An extra account's folder (Claude Code, Codex); null for the default. */
+  folder: string | null;
 }
 
 /** One of the user's processes (procs.rs). */
@@ -252,13 +260,17 @@ class Meters {
   get accounts(): Account[] {
     const out: Account[] = [];
     for (const id of settings.meterProviders) {
-      const rows = this.quotaRows.filter((r) => r.id === id);
-      if (rows.length) for (const row of rows) out.push({ key: row.key, id, name: row.name, row, viaQuota: true });
-      else out.push({ key: id, id, name: this.nameOf(id), row: null, viaQuota: true });
+      let rows = this.quotaRows.filter((r) => r.id === id);
+      // Someone who uses only extra accounts has no default login: no card
+      // for that one.
+      if (rows.some((r) => r.folder)) rows = rows.filter((r) => r.folder || !r.not_set_up);
+      if (rows.length) {
+        for (const row of rows) out.push({ key: row.key, id, name: row.name, row, viaQuota: true, folder: row.folder });
+      } else out.push({ key: id, id, name: this.nameOf(id), row: null, viaQuota: true, folder: null });
     }
     const claude = this.providers?.find((p) => p.id === "claude");
     if (claude?.installed && claude.connected && !settings.meterProviders.includes("claude")) {
-      out.push({ key: "claude", id: "claude", name: claude.name, row: null, viaQuota: false });
+      out.push({ key: "claude", id: "claude", name: claude.name, row: null, viaQuota: false, folder: null });
     }
     return out;
   }
@@ -275,7 +287,7 @@ class Meters {
   async loadQuotaAuth() {
     if (!this.quota?.installed) return;
     try {
-      this.quotaAuth = await invoke<QuotaAuth[]>("quota_auth");
+      this.quotaAuth = await invoke<QuotaAuth[]>("quota_auth", { folders: $state.snapshot(settings.agentFolders) });
     } catch (e) {
       // A check already running (Settings reopened): its answer will do.
       if (String(e) !== "already running") this.quotaErr = String(e);
@@ -285,7 +297,12 @@ class Meters {
   /** The connected providers' plan limits. quota-axi reuses a reading up to
    *  60 s old, so a quick Refresh does not ask the vendors again. */
   async readQuota() {
-    if (this.quotaBusy) return;
+    if (this.quotaBusy) {
+      // Asked again mid-read (an account added, a Keychain grant): read once
+      // more when this one ends, so the answer includes it.
+      this.quotaAgain = true;
+      return;
+    }
     const ids = settings.meterProviders;
     if (!ids.length) {
       this.quotaRows = [];
@@ -295,7 +312,14 @@ class Meters {
     if (!this.quota?.installed) return;
     this.quotaBusy = true;
     try {
-      this.quotaRows = await invoke<QuotaRow[]>("quota_read", { providers: ids });
+      const rows = await invoke<QuotaRow[]>("quota_read", {
+        providers: ids,
+        folders: $state.snapshot(settings.agentFolders),
+      });
+      // A reading quota-axi reused from its cache carries no account (it
+      // never caches who you are): keep the one seen before.
+      const before = new Map(this.quotaRows.map((r) => [r.key, r.account]));
+      this.quotaRows = rows.map((r) => (r.account ? r : { ...r, account: before.get(r.key) ?? null }));
       this.quotaAt = Date.now();
       this.quotaErr = null;
     } catch (e) {
@@ -304,7 +328,12 @@ class Meters {
     } finally {
       this.quotaBusy = false;
     }
+    if (this.quotaAgain) {
+      this.quotaAgain = false;
+      await this.readQuota();
+    }
   }
+  private quotaAgain = false;
 
   async connectQuota(id: string, on: boolean) {
     await settings.setMeterProvider(id, on);
@@ -314,11 +343,31 @@ class Meters {
 
   /** One read that may show macOS's Keychain dialog; quota-axi keeps the
    *  grant, so later reads use it. */
-  async allowKeychain(id: string) {
-    const rows = await invoke<QuotaRow[]>("quota_allow_keychain", { provider: id });
-    this.quotaRows = [...this.quotaRows.filter((r) => r.id !== id), ...rows];
+  async allowKeychain(id: string, folder: string | null = null) {
+    const rows = await invoke<QuotaRow[]>("quota_allow_keychain", { provider: id, folder });
+    // That read covered one account; a normal read brings every card up to
+    // date with the grant in place.
+    if (settings.meterProviders.includes(id)) void this.readQuota();
     await this.loadQuotaAuth();
     return rows;
+  }
+
+  /** Settings ▸ Add account: makes the folder (when new), keeps it, and
+   *  shows the provider in Meters. Returns the folder's path. */
+  async addFolder(id: FolderAgent, input: string): Promise<string> {
+    const path = await invoke<string>("agent_folder_add", { provider: id, input });
+    await settings.setAgentFolder(id, path, true);
+    if (!settings.meterProviders.includes(id)) await settings.setMeterProvider(id, true);
+    await this.loadQuotaAuth();
+    void this.readQuota();
+    return path;
+  }
+
+  /** Forgets the folder in Playdown only: the folder and its login stay. */
+  async removeFolder(id: FolderAgent, path: string) {
+    await settings.setAgentFolder(id, path, false);
+    this.quotaRows = this.quotaRows.filter((r) => !(r.id === id && r.folder === path));
+    this.quotaAuth = this.quotaAuth?.filter((a) => !(a.id === id && a.folder === path)) ?? null;
   }
 
   private procLeases = 0;
