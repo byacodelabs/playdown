@@ -41,7 +41,7 @@
   let query = $state("");
   let hitTotal = $state(0);
   let hitCur = $state(0); // 1-based for display
-  let findInput: HTMLInputElement | undefined;
+  let findInput: HTMLInputElement | undefined = $state();
   let hits: HTMLElement[] = [];
 
   // Only react to seq bumps AFTER mount — a remount (tab switch back into a
