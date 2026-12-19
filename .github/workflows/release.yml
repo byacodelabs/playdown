@@ -1,7 +1,15 @@
 name: Release
 
-# Build & publish desktop bundles when a version tag (vX.Y.Z) is pushed:
+# Build and publish desktop bundles when a version tag (vX.Y.Z) is pushed:
 #   git tag v0.6.1 && git push origin v0.6.1
+# Run it by hand (Actions > Release > Run workflow) for a dry run: every
+# bundle is built and kept as a workflow artifact, and nothing is released.
+#
+# Token: no job that runs third-party code (npm packages and their install
+# scripts, vite plugins, cargo build scripts and proc macros) gets write
+# access. The builds run with a read-only token and hand their files over as
+# workflow artifacts; only the `release` job can write, and it runs nothing
+# but the GitHub CLI.
 on:
   push:
     tags:
@@ -9,54 +17,35 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  # The version in the server helper's asset names: the tag, or "dry-run".
+  VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'dry-run' }}
 
 jobs:
-  # Create the draft ONCE. Letting each matrix job create it (tauri-action's
-  # default) is a race: on a fast run two of them both find no draft and each
-  # make their own release for the same tag, so the assets end up split across
-  # two releases and the published one is missing platforms.
-  create-release:
-    runs-on: ubuntu-latest
-    outputs:
-      release_id: ${{ steps.mk.outputs.id }}
-    steps:
-      - name: Create or reuse the draft release
-        id: mk
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
-        run: |
-          # A draft isn't reachable via /releases/tags/<tag>, so scan the list.
-          id=$(gh api "repos/$REPO/releases?per_page=100" \
-                 --jq ".[] | select(.tag_name==\"$TAG\") | .id" | sed -n 1p)
-          if [ -z "$id" ]; then
-            id=$(gh api --method POST "repos/$REPO/releases" \
-                   -f tag_name="$TAG" -f name="Playdown $TAG" \
-                   -f body="See the assets below to download and install." \
-                   -F draft=true -F prerelease=false --jq .id)
-          fi
-          echo "id=$id" >> "$GITHUB_OUTPUT"
-
   build:
-    needs: create-release
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: macos-latest # Apple Silicon
-            args: "--target aarch64-apple-darwin"
+            target: aarch64-apple-darwin
+            name: macos-arm64
           - platform: macos-latest # Intel
-            args: "--target x86_64-apple-darwin"
+            target: x86_64-apple-darwin
+            name: macos-x64
           - platform: ubuntu-22.04
-            args: ""
+            target: ""
+            name: linux-x64
           - platform: windows-latest
-            args: ""
-
+            target: ""
+            name: windows-x64
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-22.04'
@@ -65,42 +54,73 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
       - name: Install pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           version: 10
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: pnpm
 
+      # Pinned on master, not on the action's `stable` branch: that branch is
+      # regenerated (force-pushed) on every upstream change.
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          toolchain: stable
+          targets: ${{ matrix.target }}
 
       - name: Rust cache
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: "./src-tauri -> target"
+          # Both macOS jobs run the same job on the same OS: keep their
+          # caches apart.
+          key: ${{ matrix.name }}
 
       - name: Install frontend dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: Build the app
-        uses: tauri-apps/tauri-action@v0
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET: ${{ matrix.target }}
+        run: pnpm tauri build ${TARGET:+--target "$TARGET"}
+
+      # Under the names the bundler gives them (install.sh and the site pick
+      # assets by those names), plus the macOS .app as a tarball named as
+      # tauri-action named it before: Playdown_<arch>.app.tar.gz.
+      - name: Collect the bundles
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bundle="src-tauri/target/${TARGET:+$TARGET/}release/bundle"
+          mkdir -p out
+          find "$bundle" -maxdepth 2 -type f ! -name 'rw.*' \( -name '*.dmg' -o -name '*.deb' \
+            -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.msi' -o -name '*-setup.exe' \) \
+            -exec cp {} out/ \;
+          if [ -d "$bundle/macos/Playdown.app" ]; then
+            case "$TARGET" in aarch64-*) arch=aarch64 ;; *) arch=x64 ;; esac
+            tar -C "$bundle/macos" -czf "out/Playdown_${arch}.app.tar.gz" Playdown.app
+          fi
+          ls -l out
+          [ -n "$(ls out)" ] || { echo "no bundles under $bundle"; exit 1; }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          releaseId: ${{ needs.create-release.outputs.release_id }}
-          args: ${{ matrix.args }}
+          name: app-${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7
 
   # The helper Playdown installs on servers for remote workspaces (server/):
   # static Linux binaries, attached to the same release so the app can fetch
   # the helper of its own version.
   server:
-    needs: create-release
     strategy:
       fail-fast: false
       matrix:
@@ -116,15 +136,18 @@ jobs:
       run:
         working-directory: server
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Rust cache
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: "./server -> target"
           key: ${{ matrix.name }}
@@ -140,43 +163,74 @@ jobs:
 
       - name: Package
         run: |
-          ASSET="playdown-server-${{ github.ref_name }}-${{ matrix.name }}.tar.gz"
+          ASSET="playdown-server-${VERSION}-${{ matrix.name }}.tar.gz"
           tar -C "target/${{ matrix.target }}/release" -czf "$ASSET" playdown-server
           sha256sum "$ASSET" > "$ASSET.sha256"
 
-      - name: Upload to the draft release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-${{ matrix.name }}
+          path: server/playdown-server-*
+          if-no-files-found: error
+          retention-days: 7
+
+  # Runs only for a version tag, after every build has succeeded, so a failed
+  # build leaves no release behind. Creates (or reuses) the draft, uploads
+  # every file, checks the set is complete, then publishes: `releases/latest`
+  # never serves a partial set.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, server]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Create the draft, upload, publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
-          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
-        # By release id: a draft carries no tag until it is published.
         run: |
-          for f in playdown-server-*.tar.gz playdown-server-*.sha256; do
+          set -euo pipefail
+          # A draft isn't reachable via /releases/tags/<tag>, so scan the list.
+          id=$(gh api "repos/$REPO/releases?per_page=100" \
+                 --jq ".[] | select(.tag_name==\"$TAG\") | .id" | sed -n 1p)
+          if [ -z "$id" ]; then
+            id=$(gh api --method POST "repos/$REPO/releases" \
+                   -f tag_name="$TAG" -f name="Playdown $TAG" \
+                   -f body="See the assets below to download and install." \
+                   -F draft=true -F prerelease=false --jq .id)
+          fi
+
+          for f in assets/*; do
             name=$(basename "$f")
             # Replace a same-named asset so a re-run doesn't fail with 422.
-            old=$(gh api "repos/$REPO/releases/$RELEASE_ID/assets" \
+            old=$(gh api "repos/$REPO/releases/$id/assets?per_page=100" \
                     --jq ".[] | select(.name==\"$name\") | .id" | sed -n 1p)
             if [ -n "$old" ]; then
               gh api --method DELETE "repos/$REPO/releases/assets/$old" >/dev/null
             fi
             gh api --method POST \
-              "https://uploads.github.com/repos/$REPO/releases/$RELEASE_ID/assets?name=$name" \
+              "https://uploads.github.com/repos/$REPO/releases/$id/assets?name=$name" \
               -H "Content-Type: application/octet-stream" \
               --input "$f" --jq '"uploaded " + .name'
           done
 
-  # Flip the draft to a published "latest" release only after every platform
-  # has finished uploading, so `releases/latest` never serves a partial set.
-  publish:
-    needs: [create-release, build, server]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Publish the release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh api --method PATCH \
-            "repos/${{ github.repository }}/releases/${{ needs.create-release.outputs.release_id }}" \
+          # Every platform present, or no publish.
+          names=$(gh api "repos/$REPO/releases/$id/assets?per_page=100" --jq '.[].name')
+          missing=0
+          for want in '_aarch64\.dmg$' '_x64\.dmg$' '_aarch64\.app\.tar\.gz$' '_x64\.app\.tar\.gz$' \
+                      '_x64-setup\.exe$' '_x64_en-US\.msi$' '_amd64\.deb$' '\.x86_64\.rpm$' \
+                      '_amd64\.AppImage$' 'linux-x64\.tar\.gz$' 'linux-arm64\.tar\.gz$' \
+                      'linux-x64\.tar\.gz\.sha256$' 'linux-arm64\.tar\.gz\.sha256$'; do
+            grep -Eq "$want" <<<"$names" || { echo "missing asset: $want"; missing=1; }
+          done
+          [ "$missing" = 0 ]
+
+          gh api --method PATCH "repos/$REPO/releases/$id" \
             -F draft=false -F make_latest=true --jq '"published: " + .html_url'
