@@ -7,6 +7,10 @@ on:
   pull_request:
     paths: ["server/**", ".github/workflows/server.yml"]
 
+# Build scripts and dependencies run in this job; read-only is enough.
+permissions:
+  contents: read
+
 jobs:
   test:
     strategy:
