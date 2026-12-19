@@ -1,0 +1,24 @@
+# Version updates for the GitHub Actions used in .github/workflows.
+#
+# The workflows pin each action to a full commit SHA (with the version in a
+# comment), so nothing changes under us, but nothing updates on its own
+# either, security fixes included. Dependabot opens a pull request when a
+# newer release exists; each one is reviewed like any other change.
+#
+# npm and cargo packages are not listed here on purpose: they get Dependabot
+# security updates only (repository settings), a pull request when a known
+# vulnerability affects a package, not one per release.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "ci"
+    groups:
+      # Minor and patch releases together in one weekly pull request; a major
+      # release gets a pull request of its own, since it may need changes.
+      actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
