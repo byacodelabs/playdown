@@ -53,7 +53,7 @@ md.use(frontMatter, (fm: string) => {
 });
 
 // Add slug ids to headings (so the outline can jump to them).
-md.renderer.rules.heading_open = (tokens, idx, options, env, self) => {
+md.renderer.rules.heading_open = (tokens, idx, options, _env, self) => {
   const inline = tokens[idx + 1];
   const text = inline?.content ?? "";
   tokens[idx].attrSet("id", uniqueSlug(text));

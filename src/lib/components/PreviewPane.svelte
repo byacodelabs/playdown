@@ -41,7 +41,7 @@
   let query = $state("");
   let hitTotal = $state(0);
   let hitCur = $state(0); // 1-based for display
-  let findInput: HTMLInputElement | undefined;
+  let findInput: HTMLInputElement | undefined = $state();
   let hits: HTMLElement[] = [];
 
   // Only react to seq bumps AFTER mount — a remount (tab switch back into a
@@ -252,7 +252,7 @@
     <div class="frontmatter-card">
       <div class="fm-title">frontmatter</div>
       <dl>
-        {#each Object.entries(result.frontmatter) as [key, value]}
+        {#each Object.entries(result.frontmatter) as [key, value] (key)}
           <div class="fm-row">
             <dt>{key}</dt>
             <dd>{formatVal(value)}</dd>
@@ -261,7 +261,7 @@
       </dl>
     </div>
   {/if}
-  <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events, a11y_mouse_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions, a11y_mouse_events_have_key_events -->
   <div
     class="markdown-body"
     class:annotating

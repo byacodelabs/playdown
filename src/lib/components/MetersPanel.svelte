@@ -7,7 +7,6 @@
     meters,
     type AgentSession,
     type TermMeter,
-    type Provider,
     type Health,
     type ProcRow,
     type Account,

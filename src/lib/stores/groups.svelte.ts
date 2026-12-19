@@ -767,7 +767,7 @@ class GroupsStore {
     return { ...node, children };
   }
 
-  resize(node: LayoutNode, index: number, sizes: number[]) {
+  resize(node: LayoutNode, _index: number, sizes: number[]) {
     if (node.type !== "split") return;
     node.children.forEach((c, i) => {
       if (sizes[i] !== undefined) c.size = sizes[i];

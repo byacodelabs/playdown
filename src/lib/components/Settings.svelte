@@ -191,7 +191,7 @@
     return parts.length ? parts.join(" · ") : p.logged_in ? "Logged in" : "";
   }
 
-  async function connectStatusLine(p: Provider, on: boolean) {
+  async function connectStatusLine(_p: Provider, on: boolean) {
     agentBusy = "line";
     try {
       await meters.connectClaude(on);
@@ -545,7 +545,7 @@
       <div class="setting-row">
         <span>Title bar color</span>
         <div class="swatches">
-          {#each titlebarColors as c}
+          {#each titlebarColors as c (c)}
             <button
               class="swatch"
               class:on={settings.titlebarColor === c}

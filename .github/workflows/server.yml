@@ -7,6 +7,10 @@ on:
   pull_request:
     paths: ["server/**", ".github/workflows/server.yml"]
 
+# Build scripts and dependencies run in this job; read-only is enough.
+permissions:
+  contents: read
+
 jobs:
   test:
     strategy:
@@ -18,11 +22,18 @@ jobs:
       run:
         working-directory: server
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          # cargo build.rs scripts and proc macros run in this job.
+          persist-credentials: false
+      # Pinned on master, not on the action's `stable` branch: that branch is
+      # regenerated (force-pushed) on every upstream change, so a commit on it
+      # soon belongs to no branch. On master the toolchain is a required input.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
           components: clippy, rustfmt
-      - uses: swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: "./server -> target"
       - run: cargo fmt --check
