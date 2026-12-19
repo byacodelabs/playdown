@@ -19,9 +19,11 @@
 
   let el: HTMLDivElement;
   // xterm is lazy-loaded, so keep these loosely typed.
+  /* eslint-disable @typescript-eslint/no-explicit-any */
   let term: any;
   let fit: any;
   let renderer: any;
+  /* eslint-enable @typescript-eslint/no-explicit-any */
   let unlistenOut: UnlistenFn | undefined;
   let unlistenExit: UnlistenFn | undefined;
   let unlistenReplay: UnlistenFn | undefined;
@@ -174,6 +176,7 @@
     const waitDecoder = new TextDecoder("utf-8", { fatal: false });
     let textTail = "";
     const WAIT_RE = /(waiting for|running) [^\n]{0,60}?(workflows?|agents?|tasks?|subagents?)/i;
+    // eslint-disable-next-line no-control-regex -- stripping ANSI escape sequences is this decoder's job
     const ANSI_RE = /\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)?/g;
 
     unlistenOut = await listen<string>(`term://${id}`, (e) => {
@@ -303,7 +306,9 @@
     const isUserKeystroke = (d: string): boolean => {
       if (!d.startsWith("\x1b")) return true; // printable chars, Enter, Ctrl-…
       if (d.startsWith("\x1b[200~")) return true; // bracketed paste
+      // eslint-disable-next-line no-control-regex -- terminal CSI/OSC/SS3/DCS prefixes
       if (/^\x1b(\[|O)[A-DHF]$/.test(d)) return true; // arrows / Home / End
+      // eslint-disable-next-line no-control-regex, no-useless-escape -- \[ mirrors \] for readability
       if (/^\x1b[\[\]OP]/.test(d)) return false; // CSI/OSC/SS3/DCS = reports
       return true; // Esc key itself / Alt-chords
     };
@@ -387,6 +392,7 @@
   // Take the keyboard when this session becomes the focused one, and when the
   // app asks for it (⌘J focus-switch).
   $effect(() => {
+    // eslint-disable-next-line @typescript-eslint/no-unused-expressions -- bare read: subscribes this $effect to focusSeq
     terminal.focusSeq;
     // Synchronous on purpose: effects run after the DOM update, so the pane
     // is already visible. Deferring to a frame let a focus queued for one

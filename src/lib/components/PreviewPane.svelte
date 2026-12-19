@@ -200,6 +200,9 @@
   // Inject rendered HTML, wire external links to the OS browser, render mermaid.
   $effect(() => {
     if (!body) return;
+    // The preview body is hand-rendered markdown output (markdown-it + mermaid);
+    // Svelte never manages its children.
+    // eslint-disable-next-line svelte/no-dom-manipulating
     body.innerHTML = result.html;
     // Re-renders wipe the find marks — reapply on the fresh DOM.
     hits = [];
@@ -252,7 +255,7 @@
     <div class="frontmatter-card">
       <div class="fm-title">frontmatter</div>
       <dl>
-        {#each Object.entries(result.frontmatter) as [key, value]}
+        {#each Object.entries(result.frontmatter) as [key, value] (key)}
           <div class="fm-row">
             <dt>{key}</dt>
             <dd>{formatVal(value)}</dd>
@@ -261,7 +264,7 @@
       </dl>
     </div>
   {/if}
-  <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events, a11y_mouse_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions, a11y_mouse_events_have_key_events -->
   <div
     class="markdown-body"
     class:annotating

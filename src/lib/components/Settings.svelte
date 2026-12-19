@@ -545,7 +545,7 @@
       <div class="setting-row">
         <span>Title bar color</span>
         <div class="swatches">
-          {#each titlebarColors as c}
+          {#each titlebarColors as c (c)}
             <button
               class="swatch"
               class:on={settings.titlebarColor === c}

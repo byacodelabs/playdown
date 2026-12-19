@@ -57,7 +57,6 @@
     if (settings.terminalOpen) terminalMounted = true;
   });
 
-  const outlineSide = $derived(settings.sidebarSide === "left" ? "right" : "left");
   const showWelcome = $derived(
     !workspace.root && !groups.groups.some((g) => g.tabs.length),
   );

@@ -26,7 +26,8 @@
     }}
   ></div>
   <div class="context-menu" style="left: {pos.left}px; top: {pos.top}px;">
-    {#each menu.items as item}
+    <!-- Keyed by position: the menu is rebuilt wholesale on every open. -->
+    {#each menu.items as item, i (i)}
       {#if item.separator}<div class="ctx-sep"></div>{/if}
       <button
         class="ctx-item"
