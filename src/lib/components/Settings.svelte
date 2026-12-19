@@ -191,7 +191,7 @@
     return parts.length ? parts.join(" · ") : p.logged_in ? "Logged in" : "";
   }
 
-  async function connectStatusLine(p: Provider, on: boolean) {
+  async function connectStatusLine(_p: Provider, on: boolean) {
     agentBusy = "line";
     try {
       await meters.connectClaude(on);

@@ -200,9 +200,6 @@
   // Inject rendered HTML, wire external links to the OS browser, render mermaid.
   $effect(() => {
     if (!body) return;
-    // The preview body is hand-rendered markdown output (markdown-it + mermaid);
-    // Svelte never manages its children.
-    // eslint-disable-next-line svelte/no-dom-manipulating
     body.innerHTML = result.html;
     // Re-renders wipe the find marks — reapply on the fresh DOM.
     hits = [];

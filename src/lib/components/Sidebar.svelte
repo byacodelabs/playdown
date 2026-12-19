@@ -112,7 +112,6 @@
         aria-pressed={shown(v)}
         onclick={() => settings.toggleSideView(v)}
       >
-        <!-- eslint-disable-next-line svelte/no-at-html-tags -- markup from our own ICONS constant, never user content -->
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{@html ICONS[v]}</svg>
       </button>
     {/each}

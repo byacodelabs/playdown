@@ -68,7 +68,6 @@
 </script>
 
 {#snippet ficon(name: string, isDir: boolean)}
-  <!-- eslint-disable-next-line svelte/no-at-html-tags -- markup from our own icon map, never user content -->
   <svg class="fticon" viewBox="0 0 24 24" width="16" height="16">{@html iconFor(name, isDir)}</svg>
 {/snippet}
 
