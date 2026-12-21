@@ -50,6 +50,18 @@ fn apply_ui_tail(turns: &mut Vec<serde_json::Value>, from: usize, tail: Vec<serd
     turns.extend(tail);
 }
 
+/// The full state of every watched chat that has one (after a missed update).
+fn ui_resync(
+    all: &Mutex<HashMap<String, UiState>>,
+    watched: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    let all = all.lock().unwrap();
+    watched
+        .iter()
+        .filter_map(|id| all.get(id).map(|st| ui_event(id, st, 0, &st.turns)))
+        .collect()
+}
+
 fn ui_event(id: &str, st: &UiState, from: usize, tail: &[serde_json::Value]) -> String {
     json!({
         "ev": "ui", "id": id, "meta": st.meta, "pending": st.pending,
@@ -235,9 +247,12 @@ fn sessions_event(sessions: &[SessionInfo], with_ui: bool) -> String {
 /// whenever anything changes; the bridge fans it out to companions.
 #[tauri::command]
 pub fn bridge_sync(hub: State<Hub>, sessions: Vec<SessionInfo>) {
-    let _ = hub.event_tx.send((false, sessions_event(&sessions, false)));
-    let _ = hub.event_tx.send((true, sessions_event(&sessions, true)));
+    // Store first, then announce: a companion that connects in between reads
+    // the stored list for its snapshot, so it must already be the new one.
+    let (plain, with_ui) = (sessions_event(&sessions, false), sessions_event(&sessions, true));
     *hub.sessions.lock().unwrap() = sessions;
+    let _ = hub.event_tx.send((false, plain));
+    let _ = hub.event_tx.send((true, with_ui));
 }
 
 /// Frontend pushes what changed in a chat-UI session: the (small) `meta` and
@@ -281,41 +296,120 @@ fn upload_name(name: &str) -> String {
     if clean.is_empty() { "file".into() } else { clean }
 }
 
+/// Phone uploads older than this are removed the next time one is saved.
+const UPLOAD_KEEP: std::time::Duration = std::time::Duration::from_secs(3 * 24 * 3600);
+
+/// Where phone uploads go. On unix a folder under the user's own `~/.playdown`
+/// (the bridge socket lives there too): the shared system temp folder is not
+/// safe on Linux, where `/tmp` is common to all users and its names guessable.
+fn uploads_root() -> Result<std::path::PathBuf, String> {
+    #[cfg(unix)]
+    {
+        let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+        Ok(std::path::Path::new(&home).join(".playdown").join("uploads"))
+    }
+    #[cfg(not(unix))]
+    {
+        // Per-user on Windows.
+        Ok(std::env::temp_dir().join("playdown-uploads"))
+    }
+}
+
+/// Make sure `path` is a real folder that only this user can use: created with
+/// mode 0700, and, when it already exists, refused unless it is a plain folder
+/// (not a symlink) owned by this user; loose permissions are tightened.
+#[cfg(unix)]
+fn ensure_private_dir(path: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    match std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    let md = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    // SAFETY: plain getter, no arguments.
+    if !md.is_dir() || md.uid() != unsafe { libc::geteuid() } {
+        return Err("the upload folder is not yours".into());
+    }
+    if md.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn ensure_private_dir(path: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|e| e.to_string())
+}
+
+/// Remove upload folders older than `keep` (they are this app's own, one per file).
+fn prune_uploads(root: &std::path::Path, keep: std::time::Duration) {
+    let Ok(rd) = std::fs::read_dir(root) else { return };
+    let now = std::time::SystemTime::now();
+    for e in rd.flatten() {
+        let old = e
+            .path()
+            .symlink_metadata()
+            .ok()
+            .filter(|m| m.is_dir())
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age > keep);
+        if old {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Save one upload under `root` in a fresh private folder; returns the path.
+/// The folder is created exclusively (never reused, never followed through a
+/// link) and the file is created exclusively too.
+fn save_upload_in(root: &std::path::Path, name: &str, bytes: &[u8]) -> Result<String, String> {
+    use std::io::Write;
+    ensure_private_dir(root)?;
+    prune_uploads(root, UPLOAD_KEEP);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = root.join(format!("{nanos:x}-{}", std::process::id()));
+    let mut db = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        db.mode(0o700);
+    }
+    db.create(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(upload_name(name));
+    let mut oo = std::fs::OpenOptions::new();
+    oo.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        oo.mode(0o600);
+    }
+    oo.open(&path)
+        .and_then(|mut f| f.write_all(bytes))
+        .map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 /// A phone attached a file to a chat message. Claude reads files from disk, so
-/// it is saved under the system temp folder (owner-only, a fresh folder each)
-/// and the path goes into the message. Returns that path.
+/// it is saved in a private per-user folder (a fresh one each) and the path goes
+/// into the message. Returns that path.
 #[tauri::command]
 pub async fn bridge_save_upload(name: String, data: String) -> Result<String, String> {
     use base64::Engine;
-    use std::io::Write;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data.as_bytes())
         .map_err(|_| "not valid base64".to_string())?;
     if bytes.len() > MAX_UPLOAD {
         return Err("file too large".into());
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let root = std::env::temp_dir().join("playdown-uploads");
-    let dir = root.join(format!("{nanos:x}-{}", std::process::id()));
-    let path = dir.join(upload_name(&name));
-    tokio::task::spawn_blocking(move || -> Result<String, String> {
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            for d in [&root, &dir] {
-                let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700));
-            }
-        }
-        let mut f = std::fs::File::create(&path).map_err(|e| e.to_string())?;
-        f.write_all(&bytes).map_err(|e| e.to_string())?;
-        Ok(path.to_string_lossy().into_owned())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let root = uploads_root()?;
+    tokio::task::spawn_blocking(move || save_upload_in(&root, &name, &bytes))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// A phone asked for one attachment in full (it only has the thumbnail):
@@ -679,6 +773,9 @@ async fn serve_client(
                             let _ = app.emit("bridge://ui", &req);
                         }
                     }
+                    // Chat-UI ops from a companion that did not ask for the
+                    // capability: ignored, as BRIDGE_PROTOCOL.md says.
+                    op if op.starts_with("ui_") && !caps_ui => {}
                     _ => {
                         write.write_all(b"{\"ev\":\"error\",\"msg\":\"unknown op\"}\n").await?;
                     }
@@ -702,7 +799,11 @@ async fn serve_client(
                             write.write_all(format!("{line}\n").as_bytes()).await?;
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    // Missed updates: send the current list again.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let ev = sessions_event(&hub.sessions.lock().unwrap().clone(), caps_ui);
+                        write.write_all(format!("{ev}\n").as_bytes()).await?;
+                    }
                     Err(_) => break,
                 }
             }
@@ -713,7 +814,14 @@ async fn serve_client(
                             write.write_all(format!("{line}\n").as_bytes()).await?;
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    // A `ui` event carries only the turns from some index on, so
+                    // a missed one would leave the phone's chat wrong for good:
+                    // send every watched chat again in full.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        for ev in ui_resync(&hub.ui_state, &watching.ids) {
+                            write.write_all(format!("{ev}\n").as_bytes()).await?;
+                        }
+                    }
                     Err(_) => break,
                 }
             }
@@ -823,5 +931,94 @@ mod tests {
         scan_modes(b"\x1b[?25h\x1b[?1000h\x1b[?1000l", &mut m);
         let out = String::from_utf8(mode_restore(&m)).unwrap();
         assert!(out.is_empty(), "back-to-default modes must emit nothing, got {out:?}");
+    }
+
+    #[test]
+    fn a_missed_update_is_replaced_by_the_whole_chat() {
+        let mut all = HashMap::new();
+        let st = UiState {
+            turns: vec![json!({"k": 1}), json!({"k": 2}), json!({"k": 3})],
+            offset: 7,
+            ..Default::default()
+        };
+        all.insert("a".to_string(), st);
+        all.insert("other".to_string(), UiState::default());
+        let all = Mutex::new(all);
+        let watched: std::collections::HashSet<String> =
+            ["a".to_string(), "gone".to_string()].into_iter().collect();
+        let evs = ui_resync(&all, &watched);
+        assert_eq!(evs.len(), 1, "only watched chats that have state");
+        let v: serde_json::Value = serde_json::from_str(&evs[0]).unwrap();
+        assert_eq!(v["id"], "a");
+        assert_eq!(v["from"], 0, "must replace everything, not patch");
+        assert_eq!(v["turns"].as_array().unwrap().len(), 3);
+        assert_eq!(v["offset"], 7);
+    }
+
+    #[cfg(unix)]
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("pd-up-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uploads_are_private_and_exclusive() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = scratch("save");
+        let root = base.join("uploads");
+        let p = save_upload_in(&root, "../../evil name.txt", b"hi").unwrap();
+        let path = std::path::Path::new(&p);
+        assert!(path.starts_with(&root));
+        assert_eq!(std::fs::read(path).unwrap(), b"hi");
+        let mode = |q: &std::path::Path| std::fs::metadata(q).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+        assert_eq!(mode(path), 0o600);
+        // Two uploads never share a folder.
+        let q = save_upload_in(&root, "evil name.txt", b"x").unwrap();
+        assert_ne!(path.parent(), std::path::Path::new(&q).parent());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// A pre-made folder that another user (or an attacker) controls is not used.
+    #[cfg(unix)]
+    #[test]
+    fn a_foreign_or_linked_upload_root_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = scratch("root");
+        // Loose permissions on our own folder are tightened, not trusted.
+        let loose = base.join("loose");
+        std::fs::create_dir(&loose).unwrap();
+        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o777)).unwrap();
+        ensure_private_dir(&loose).unwrap();
+        assert_eq!(std::fs::metadata(&loose).unwrap().permissions().mode() & 0o777, 0o700);
+        // A symlink in its place (pointing at someone else's folder) is refused.
+        let target = base.join("target");
+        std::fs::create_dir(&target).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(ensure_private_dir(&link).is_err());
+        assert!(save_upload_in(&link, "a.txt", b"x").is_err());
+        assert!(std::fs::read_dir(&target).unwrap().next().is_none(), "wrote through the link");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn old_uploads_are_pruned() {
+        let base = scratch("prune");
+        let old = base.join("old");
+        let fresh = base.join("fresh");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::create_dir(&fresh).unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
+        std::fs::File::open(&old).unwrap().set_modified(long_ago).unwrap();
+        prune_uploads(&base, UPLOAD_KEEP);
+        assert!(!old.exists());
+        assert!(fresh.exists());
+        std::fs::remove_dir_all(&base).ok();
     }
 }

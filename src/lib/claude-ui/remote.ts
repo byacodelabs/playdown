@@ -290,7 +290,14 @@ function attachedOf(v: unknown): Attached[] {
 
 /** Photos go to Claude as images; any other file is saved on this computer and
  *  its path is added to the message, which Claude can read. */
+/** The desktop composer will not send mid-turn; neither does a phone. A message
+ *  sent while Claude is working would join the running turn and corrupt its
+ *  rows and cost. The phone sees `busy` / `starting` in `meta` and holds its
+ *  send button; a request that arrives anyway is dropped. */
+const canSend = (s: ClaudeUiSession) => !s.chat.busy && !s.starting;
+
 async function sendWithFiles(s: ClaudeUiSession, text: string, files: Attached[]) {
+  if (!canSend(s)) return;
   const images = files.filter((f) => IMAGE_TYPES.includes(f.mime)).map((f) => ({ mediaType: f.mime, data: f.data }));
   const paths: string[] = [];
   for (const f of files) {
@@ -302,7 +309,8 @@ async function sendWithFiles(s: ClaudeUiSession, text: string, files: Attached[]
     }
   }
   const body = paths.length ? `${text}${text ? "\n\n" : ""}Attached file${paths.length > 1 ? "s" : ""}: ${paths.join(", ")}` : text;
-  if (body.trim() || images.length) void s.send(body, images);
+  // Saving files takes time: the turn may have started meanwhile.
+  if ((body.trim() || images.length) && canSend(s)) void s.send(body, images);
 }
 
 /** Past Claude sessions of the open folder, for a phone's "Resume" list. */

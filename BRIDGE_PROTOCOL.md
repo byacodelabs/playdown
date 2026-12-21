@@ -50,7 +50,7 @@ Client → Playdown:
 |---|---|---|
 | `ui_attach` | `id` | start watching; replies with a full `ui` event, then updates follow. Counted per companion, so Playdown builds updates only while someone watches. |
 | `ui_detach` | `id` | stop watching |
-| `ui_send` | `id`, `text`, `files`? | send a message (text ≤ 64 KB). `files` is up to 6 `{ name, mime, data (b64) }` (each ≤ 8 MB of base64, the whole request ≤ 16 MB). Images (`jpeg`, `png`, `gif`, `webp`) go to Claude as images; any other file is saved in a private temp folder on the computer and its path is added to the message. |
+| `ui_send` | `id`, `text`, `files`? | send a message (text ≤ 64 KB). Dropped while the session is working (`meta.busy` or `meta.starting`), like the desktop composer: hold the send button until it is idle. `files` is up to 6 `{ name, mime, data (b64) }` (each ≤ 8 MB of base64, the whole request ≤ 16 MB). Images (`jpeg`, `png`, `gif`, `webp`) go to Claude as images; any other file is saved in a private folder on the computer (`~/.playdown/uploads`, owner-only, one folder per file, removed after 3 days) and its path is added to the message. |
 | `ui_allow` | `id`, `req`, `always`?, `mode`?, `answers`? | allow the pending request `req`. `always` = "don't ask again" (when offered); `mode` = a permission mode to switch to (plan approval); `answers` = `{ question: answer }` for a question card |
 | `ui_deny` | `id`, `req`, `message`? | refuse it, with optional feedback for Claude |
 | `ui_interrupt` | `id` | stop the current turn |
@@ -58,7 +58,7 @@ Client → Playdown:
 | `ui_model` | `id`, `model` | a model alias or name (`default` for the default) |
 | `ui_effort` | `id`, `level`, `on`? | `low` … `max`, or `auto`; or `level: "ultracode"` with `on` (bool) to switch Ultracode |
 | `ui_open` | `resume`?, `title`?, `terminal`? | open a new chat-UI session on the computer; with `resume` (a Claude session id) continue that past session instead, in a terminal when `terminal` is true |
-| `ui_history` | — | list past Claude sessions of the folder Playdown has open; answered with a `ui_history` event |
+| `ui_history` | - | list past Claude sessions of the folder Playdown has open; answered with a `ui_history` event |
 | `ui_pic` | `id`, `k`, `n` | send the full picture `n` of the turn with key `k` (a thumbnail in the chat is only ~144 px). Answered with a `ui_pic` event to companions watching `id`; never cached. Read-only. |
 
 Playdown → client:
