@@ -10,9 +10,13 @@
   let { session, req, active }: { session: ClaudeUiSession; req: PermissionRequest; active: boolean } = $props();
 
   let root: HTMLDivElement;
-  // Take the keyboard from the composer so 1/2/3 answer right away.
+  // Digits answer only while focus is inside this card. Take the keyboard from
+  // the composer when the request arrives, but only if the user was already in
+  // this chat: never pull focus out of an editor or another pane. Digits typed
+  // in the first moment still belong to what the user was typing.
+  const armedAt = Date.now() + 500;
   onMount(() => {
-    if (active) root?.focus();
+    if (active && root?.closest(".cu-view")?.contains(document.activeElement)) root.focus();
   });
 
   let feedback = $state("");
@@ -81,17 +85,22 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (!active || questions.length) return;
+    // The card may already be gone (a key that answered it bubbles up here).
+    if (!req || e.defaultPrevented || e.repeat) return;
+    // ⌘/Ctrl/Alt + digit belongs to the app (switch tab), not to this card.
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (Date.now() < armedAt) return;
     const t = e.target as HTMLElement;
-    if (t.closest("textarea, input")) return;
+    if (t.closest("textarea, input, [contenteditable]")) return;
+    if (questions.length) return;
     if (req.toolName === "ExitPlanMode") {
       if (e.key === "1") void session.allow(req, { setMode: "acceptEdits" });
       else if (e.key === "2") void session.allow(req, { setMode: "default" });
       else if (e.key === "3") denying = true;
       else return;
     } else {
+      // "Always" saves a permanent rule: click only, never a stray key.
       if (e.key === "1") yes();
-      else if (e.key === "2" && always) yesAlways();
       else if (e.key === "3" || (e.key === "2" && !always)) denying = true;
       else return;
     }
@@ -99,9 +108,8 @@
   }
 </script>
 
-<svelte:window onkeydown={onKey} />
-
-<div class="cu-perm" bind:this={root} tabindex="-1">
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="cu-perm" bind:this={root} tabindex="-1" onkeydown={onKey}>
   {#if questions.length}
     <div class="cu-perm-title">Claude has {questions.length === 1 ? "a question" : `${questions.length} questions`}</div>
     {#each questions as q (q.question)}
@@ -149,7 +157,7 @@
     {#if req.description && req.toolName !== "Bash" && !diff}<div class="cu-faint cu-pad">{req.description}</div>{/if}
     <div class="cu-perm-actions col">
       <button class="cu-choice" onclick={yes}><kbd>1</kbd> Yes</button>
-      {#if always}<button class="cu-choice" onclick={yesAlways}><kbd>2</kbd> {always}</button>{/if}
+      {#if always}<button class="cu-choice" onclick={yesAlways}><kbd title="Click only: this saves a permanent rule">click</kbd> {always}</button>{/if}
       <button class="cu-choice" onclick={no}><kbd>{always ? 3 : 2}</kbd> No, tell Claude what to do instead</button>
     </div>
   {/if}

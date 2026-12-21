@@ -6,8 +6,17 @@
   import { ui } from "../stores/ui.svelte";
   import { shortHost } from "../stores/servers.svelte";
   import TerminalView from "./TerminalView.svelte";
-  import ClaudeView from "../claude-ui/ClaudeView.svelte";
   import { claudeUi } from "../claude-ui/store.svelte";
+
+  // The chat UI (and its stylesheet) is fetched when the first chat session
+  // exists, so a Playdown that never opens one does not pay for it at startup.
+  type ChatView = typeof import("../claude-ui/ClaudeView.svelte").default;
+  let ClaudeView = $state<ChatView | null>(null);
+  $effect(() => {
+    if (!ClaudeView && terminal.sessions.some((s) => s.kind === "claude-ui")) {
+      void import("../claude-ui/ClaudeView.svelte").then((m) => (ClaudeView = m.default));
+    }
+  });
   import { copyText } from "../tauri/clipboard";
 
   function promptRename(id: string, current: string) {
@@ -249,7 +258,7 @@
     <div class="terminal-stage" bind:this={stage}>
       {#each terminal.sessions as s (s.id)}
         {#if s.kind === "claude-ui"}
-          <ClaudeView id={s.id} visible={terminal.isVisible(s.id)} focused={s.id === terminal.activeId} />
+          {#if ClaudeView}<ClaudeView id={s.id} visible={terminal.isVisible(s.id)} focused={s.id === terminal.activeId} />{/if}
         {:else}
           <TerminalView
             id={s.id}

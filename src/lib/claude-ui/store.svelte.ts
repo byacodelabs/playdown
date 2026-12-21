@@ -6,7 +6,7 @@ import { terminal } from "../stores/terminal.svelte";
 import { settings } from "../stores/settings.svelte";
 import { workspace } from "../stores/workspace.svelte";
 import { ui } from "../stores/ui.svelte";
-import { ClaudeUiSession } from "./session.svelte";
+import type { ClaudeUiSession } from "./session.svelte";
 
 class ClaudeUiStore {
   private sessions = new Map<string, ClaudeUiSession>();
@@ -41,6 +41,8 @@ class ClaudeUiStore {
     const cwd = await this.folder();
     if (!cwd) return null;
     if (!settings.terminalOpen) void settings.setTerminalOpen(true);
+    // The chat UI's code is fetched on first use, not at startup.
+    const [{ ClaudeUiSession }] = await Promise.all([import("./session.svelte"), import("./ClaudeView.svelte")]);
     const id = terminal.createClaudeUi(opts.title);
     const s = new ClaudeUiSession(
       id,
@@ -69,7 +71,7 @@ class ClaudeUiStore {
     const s = this.sessions.get(id);
     if (!s) return;
     const sid = s.sessionId;
-    if (!sid) {
+    if (!sid || !/^[0-9a-f-]{36}$/i.test(sid)) {
       ui.flash("Send a message first: this session has nothing to continue yet.");
       return;
     }
@@ -77,6 +79,8 @@ class ClaudeUiStore {
       ui.flash("Claude is working. Wait until the turn ends (or stop it), then try again.");
       return;
     }
+    // Resolves once the chat's process has exited, so the terminal's
+    // `claude --resume` never shares the session file with a dying process.
     await this.dispose(id);
     terminal.convertToTerminal(id, `${settings.agentCommand || "claude"} --resume ${sid}`, s.cwd);
   }

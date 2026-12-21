@@ -47,6 +47,10 @@ export class ClaudeUiSession {
   private hooks: SessionHooks;
   private titled = false;
   private disposed = false;
+  /** Count of starts, and the last start whose process already exited. */
+  private startSeq = 0;
+  private exitedSeq = 0;
+  private warmed = false;
   private pendingCtl = new Map<string, (r: Json) => void>();
   private pendingErr = new Map<string, (message: string) => void>();
 
@@ -101,19 +105,25 @@ export class ClaudeUiSession {
   /** Start the process ahead of the first message (e.g. to list slash
    *  commands). Costs no tokens: nothing is sent to the model. */
   warm() {
-    if (!this.disposed) void this.start().catch(() => {});
+    // Once per session: if claude cannot start, typing must not retry (and
+    // spawn a login shell) on every keystroke. Sending still starts it.
+    if (this.disposed || this.warmed) return;
+    this.warmed = true;
+    void this.start().catch(() => {});
   }
 
   private startP: Promise<void> | null = null;
 
   /** Start the process once; concurrent callers wait for the same start. */
   private start(): Promise<void> {
+    if (this.disposed) return Promise.reject(new Error("This session was closed."));
     if (this.running) return Promise.resolve();
     this.startP ??= this.doStart().finally(() => (this.startP = null));
     return this.startP;
   }
 
   private async doStart() {
+    const seq = ++this.startSeq;
     this.starting = true;
     this.error = null;
     this.emitStatus();
@@ -129,6 +139,14 @@ export class ClaudeUiSession {
         model: this.wantModel,
         permissionMode: this.wantMode !== "default" ? this.wantMode : null,
       });
+      if (this.disposed) {
+        // The row was closed while the process was starting: end it now.
+        await invoke("claude_close", { id: this.id }).catch(() => {});
+        return;
+      }
+      // The exit event can overtake this reply (claude died at once): do not
+      // mark a dead process as running.
+      if (this.exitedSeq === seq) throw new Error("Claude Code stopped before it was ready.");
       this.running = true;
       const init = requestId();
       this.pendingCtl.set(init, (r) => {
@@ -137,6 +155,7 @@ export class ClaudeUiSession {
       });
       await this.write(controlLine(init, { subtype: "initialize" }));
     } catch (e) {
+      this.running = false;
       this.error = String(e);
       this.dropListeners();
       throw e;
@@ -300,6 +319,7 @@ export class ClaudeUiSession {
 
   private onExit(p: { code: number | null; stderr: string }) {
     this.running = false;
+    this.exitedSeq = this.startSeq;
     this.pending = [];
     this.dropListeners();
     if (this.disposed) return;
@@ -344,6 +364,10 @@ export class ClaudeUiSession {
   /** Stop the process (tab closed, or handed off to a terminal). */
   async dispose() {
     this.disposed = true;
+    // A start in flight may already have a process that `running` does not
+    // show yet: let it finish (it ends the process itself once it sees
+    // `disposed`), then close. Resolves when the process is gone.
+    await this.startP?.catch(() => {});
     this.dropListeners();
     if (this.running) await invoke("claude_close", { id: this.id }).catch(() => {});
     this.running = false;

@@ -5,7 +5,15 @@
 
   let { session, onclose }: { session: ClaudeUiSession; onclose: () => void } = $props();
 
+  // Bypass lets Claude run commands and edit files without asking, so it takes
+  // a second, explicit step. Cancel (or Esc) keeps the current mode.
+  let confirming = $state(false);
+
   function pick(mode: string) {
+    if (mode === "bypassPermissions" && session.chat.permissionMode !== mode) {
+      confirming = true;
+      return;
+    }
     void session.setMode(mode);
     onclose();
   }
@@ -13,6 +21,7 @@
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
+      if (confirming) confirming = false;
       onclose();
     }
   }
@@ -21,6 +30,20 @@
 <svelte:window onkeydown={onKey} />
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="cu-mm-scrim" onmousedown={onclose}></div>
+{#if confirming}
+  <div class="cu-mm cu-mode cu-bypass" role="alertdialog" aria-labelledby="cu-bypass-title" aria-describedby="cu-bypass-text">
+    <div class="cu-bypass-title" id="cu-bypass-title">Bypass permissions?</div>
+    <p class="cu-bypass-text" id="cu-bypass-text">
+      Claude will run commands and edit files <b>without asking you first</b>, for the rest of this session. It can delete files or change things outside this folder.
+      Use it only for work you trust. Plan and Manual mode are one click away.
+    </p>
+    <div class="cu-bypass-actions">
+      <!-- svelte-ignore a11y_autofocus -->
+      <button class="btn-secondary" autofocus onclick={onclose}>Cancel</button>
+      <button class="cu-danger-btn" onclick={() => { void session.setMode("bypassPermissions"); onclose(); }}>Bypass permissions</button>
+    </div>
+  </div>
+{:else}
 <div class="cu-mm cu-mode" role="dialog" aria-label="Permission mode">
   <div class="cu-mm-head cu-mode-head">
     <span>Mode</span>
@@ -49,3 +72,4 @@
     </button>
   {/each}
 </div>
+{/if}

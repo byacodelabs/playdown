@@ -15,7 +15,6 @@
   import TerminalPanel from "./lib/components/TerminalPanel.svelte";
   import SkillsPicker from "./lib/components/SkillsPicker.svelte";
   import PrPicker from "./lib/components/PrPicker.svelte";
-  import ClaudeHistoryPicker from "./lib/claude-ui/ClaudeHistoryPicker.svelte";
   import { claudeUi } from "./lib/claude-ui/store.svelte";
   import { servers } from "./lib/stores/servers.svelte";
   import AnnotationPanel from "./lib/components/AnnotationPanel.svelte";
@@ -367,7 +366,9 @@
   <PrPicker onClose={() => (prsOpen = false)} />
 {/if}
 {#if claudeUi.pickerOpen}
-  <ClaudeHistoryPicker onClose={() => (claudeUi.pickerOpen = false)} />
+  {#await import("./lib/claude-ui/ClaudeHistoryPicker.svelte") then { default: ClaudeHistoryPicker }}
+    <ClaudeHistoryPicker onClose={() => (claudeUi.pickerOpen = false)} />
+  {/await}
 {/if}
 
 <ContextMenu />

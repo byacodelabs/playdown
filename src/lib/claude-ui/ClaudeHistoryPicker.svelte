@@ -4,6 +4,7 @@
   import { terminal } from "../stores/terminal.svelte";
   import { fuzzyScore } from "../fuzzy";
   import { claudeUi } from "./store.svelte";
+  import "./claude-ui.css";
   import { ago } from "./tools";
 
   // "Resume Claude session…": past sessions of the open folder, newest first.
