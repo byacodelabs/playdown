@@ -4,6 +4,7 @@
   import { hiddenTool, fmtDuration } from "./tools";
   import Markdown from "./Markdown.svelte";
   import ToolCard from "./ToolCard.svelte";
+  import WorkflowCard from "./WorkflowCard.svelte";
 
   let { rows, session, depth = 0 }: { rows: Row[]; session: ClaudeUiSession; depth?: number } = $props();
 </script>
@@ -25,6 +26,15 @@
       <summary>Conversation compacted</summary>
       {#if r.summary}<div class="cu-thinking-body">{r.summary}</div>{/if}
     </details>
+  {:else if r.kind === "taskline"}
+    <div class="cu-taskline" class:bad={!r.ok}>
+      <span class="cu-wf-dot {r.ok ? 'ok' : 'err'}"></span>
+      <span class="cu-tl-what">{r.what}</span>
+      {#if r.name}<span class="cu-tl-name">“{r.name}”</span>{/if}
+      {#if r.end}<span class="cu-tl-end">{r.end}</span>{/if}
+    </div>
+  {:else if r.kind === "tool" && r.name === "Workflow"}
+    <WorkflowCard tool={r} {session} />
   {:else if r.kind === "tool" && !hiddenTool(r.name)}
     <ToolCard tool={r} {session} {depth} />
   {/if}

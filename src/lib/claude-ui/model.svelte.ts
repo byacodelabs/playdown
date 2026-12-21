@@ -4,6 +4,7 @@
 // own work nests under its Agent card via parent_tool_use_id.
 
 import { resultText, type ContentBlock, type Json, type Line } from "./protocol";
+import { applyProgress, applyToolCalls, newWorkflow, taskLine, type TaskLine, type WfState } from "./workflow";
 
 export interface TextRow { kind: "text"; key: string; text: string; streaming: boolean }
 export interface ThinkingRow { kind: "thinking"; key: string; text: string; streaming: boolean; startedAt: number; ms?: number }
@@ -36,8 +37,12 @@ export interface ToolRow {
   childrenLoaded?: boolean;
   /** Background task state (task_* system events). */
   bg?: { status: string; summary?: string };
+  /** A Workflow call's run (phases, agents). */
+  wf?: WfState;
 }
-export type Row = TextRow | ThinkingRow | NoticeRow | CompactRow | ToolRow;
+/** A background task ended: one line (`Command "go test" finished`). */
+export interface TaskLineRow extends TaskLine { kind: "taskline"; key: string }
+export type Row = TextRow | ThinkingRow | NoticeRow | CompactRow | ToolRow | TaskLineRow;
 
 /** A picture on one of your messages (kept so it can be shown and opened). */
 export interface Pic {
@@ -93,10 +98,16 @@ export class ChatModel {
   /** The transcript started before what was loaded. */
   truncated = $state(false);
 
+  /** Workflow calls of this chat (for the "workflows running" pill). */
+  wfTools = $state<ToolRow[]>([]);
+
   private tools = new Map<string, ToolRow>();
+  /** Tasks already shown as ended (live event and transcript line say it twice). */
+  private endedTasks = new Set<string>();
   private stream = new Map<string, Row>();
   private finalized = new Map<string, number>();
   private streamMsg: string | null = null;
+  private loadingHistory = false;
 
   // ---- helpers -------------------------------------------------------------
 
@@ -122,6 +133,52 @@ export class ChatModel {
   private notice(text: string, level: NoticeRow["level"] = "info", parent?: string | null) {
     if (!text.trim()) return;
     this.push(this.target(parent), { kind: "notice", key: nextKey(), text, level });
+  }
+
+  /** A task ended: one line, once per task. */
+  private taskEnded(summary: unknown, status: string | undefined, taskId: string | undefined, parent?: string | null) {
+    if (typeof summary !== "string" || !summary.trim()) return;
+    if (taskId) {
+      if (this.endedTasks.has(taskId)) return;
+      this.endedTasks.add(taskId);
+    }
+    this.push(this.target(parent), { kind: "taskline", key: nextKey(), ...taskLine(summary, status) });
+  }
+
+  /** The run of a Workflow call, made on first need. */
+  private workflowOf(t: ToolRow, live: boolean): WfState {
+    if (!t.wf) {
+      t.wf = newWorkflow(live ? "running" : "unknown");
+      this.wfTools.push(t);
+    }
+    return t.wf!;
+  }
+
+  /** task_* events of a Workflow call. */
+  private workflowEvent(t: ToolRow, line: Line, st: string) {
+    const wf = this.workflowOf(t, true);
+    if (typeof line.task_id === "string") wf.taskId = line.task_id;
+    if (typeof line.workflow_name === "string") wf.name = line.workflow_name;
+    if (st === "task_started") {
+      wf.status = "running";
+      if (typeof line.description === "string") wf.description = line.description;
+      wf.startedAt ??= Date.now();
+    }
+    if (Array.isArray(line.workflow_progress)) applyProgress(wf, line.workflow_progress);
+    if (Array.isArray(line.workflow_agent_tool_calls)) applyToolCalls(wf, line.workflow_agent_tool_calls);
+    if (line.usage && typeof line.usage === "object") {
+      if (typeof line.usage.total_tokens === "number") wf.tokens = line.usage.total_tokens;
+      if (typeof line.usage.tool_uses === "number") wf.toolUses = line.usage.tool_uses;
+    }
+    if (st === "task_updated" && typeof line.patch?.status === "string") {
+      wf.status = line.patch.status;
+      if (wf.status !== "running") wf.endedAt ??= Date.now();
+    }
+    if (st === "task_notification") {
+      wf.status = typeof line.status === "string" ? line.status : "completed";
+      wf.endedAt ??= Date.now();
+      this.taskEnded(line.summary, line.status, wf.taskId);
+    }
   }
 
   private newTool(b: ContentBlock, list: Row[], streaming: boolean): ToolRow {
@@ -182,6 +239,14 @@ export class ChatModel {
     t.isError = !!b.is_error;
     if (meta && typeof meta === "object") t.meta = meta;
     t.done = true;
+    // A Workflow call returns at once ("launched in background") with its run's ids.
+    if (t.name === "Workflow" && meta && typeof meta.runId === "string") {
+      const wf = this.workflowOf(t, meta.status === "async_launched" && !this.loadingHistory);
+      wf.runId = meta.runId;
+      if (typeof meta.taskId === "string") wf.taskId = meta.taskId;
+      if (typeof meta.workflowName === "string") wf.name ??= meta.workflowName;
+      if (typeof meta.summary === "string") wf.description ??= meta.summary;
+    }
   }
 
   /** End the turn: anything still marked running was cut off. */
@@ -227,14 +292,16 @@ export class ChatModel {
       return;
     }
     if (st === "task_started" || st === "task_progress" || st === "task_updated" || st === "task_notification") {
+      // A subagent's own commands (a workflow's agents run many): not rows of this chat.
+      if (line.owned_by_subagent) return;
       const tid = line.tool_use_id ?? line.toolUseId;
       const t = tid ? this.tools.get(tid) : undefined;
+      if (t && (t.wf || t.name === "Workflow" || line.task_type === "local_workflow")) return this.workflowEvent(t, line, st);
       const summary = line.summary ?? line.description ?? line.message;
       if (t) {
         t.bg = { status: line.status ?? st.replace("task_", ""), summary: typeof summary === "string" ? summary : t.bg?.summary };
-      } else if (st === "task_notification" && typeof summary === "string") {
-        this.notice(summary, line.status === "failed" ? "warn" : "info");
       }
+      if (st === "task_notification") this.taskEnded(line.summary ?? summary, line.status, line.task_id);
       return;
     }
     if (st === "informational") {
@@ -358,9 +425,13 @@ export class ChatModel {
     if (line.origin?.kind === "task-notification" || text.startsWith("<task-notification>")) {
       const summary = tag(text, "summary") ?? tag(text, "result") ?? "";
       const tid = tag(text, "tool-use-id");
+      const status = tag(text, "status");
       const t = tid ? this.tools.get(tid) : undefined;
-      if (t) t.bg = { status: tag(text, "status") ?? "done", summary };
-      else if (summary) this.notice(summary);
+      if (t && (t.wf || t.name === "Workflow")) {
+        const wf = this.workflowOf(t, false);
+        if (status) wf.status = status;
+      } else if (t) t.bg = { status: status ?? "done", summary };
+      this.taskEnded(summary, status, tag(text, "task-id"), line.parent_tool_use_id);
       return;
     }
     if (live) return; // our own prompts are added by addUser
@@ -400,10 +471,11 @@ export class ChatModel {
     }
   }
 
-  /** The process ended (crash, kill, or close). */
+  /** The process ended (crash, kill, or close). Its background runs end with it. */
   ended(message?: string) {
     this.busy = false;
     this.settle();
+    for (const t of this.wfTools) if (t.wf?.status === "running") t.wf.status = "stopped";
     if (message) this.notice(message, "error");
   }
 
@@ -421,6 +493,7 @@ export class ChatModel {
       }
     }
     this.truncated = truncated;
+    this.loadingHistory = true;
     for (const e of orderEntries(entries)) {
       if (e.type === "assistant") this.assistant(e, false);
       else if (e.type === "user" && !e.isMeta) this.user(e, false);
@@ -435,6 +508,7 @@ export class ChatModel {
     }
     for (const t of this.turns) t.done = true;
     for (const t of this.tools.values()) t.done = true;
+    this.loadingHistory = false;
   }
 
   /** Fill an Agent card from its subagent transcript. */

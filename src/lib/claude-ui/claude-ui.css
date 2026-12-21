@@ -11,10 +11,57 @@
   font-size: 13.5px;
   color: var(--text);
 }
+.cu-scroll-wrap {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden; /* the pinned message slides out under the top edge */
+  display: flex;
+  flex-direction: column;
+}
 .cu-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+}
+/* Your last message that scrolled out of view, pinned at the top. */
+.cu-pin-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 12px; /* clear of the scrollbar */
+  z-index: 3;
+  pointer-events: none;
+  padding-bottom: 12px;
+  background: linear-gradient(var(--bg) 55%, transparent);
+}
+.cu-pinned {
+  pointer-events: auto;
+  display: block;
+  width: fit-content;
+  max-width: min(85%, 700px);
+  margin: 6px max(18px, calc((100% - 860px) / 2 + 18px)) 0 auto;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: 12px 12px 3px 12px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+}
+.cu-pinned-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.cu-pinned:hover {
+  border-color: var(--accent);
 }
 .cu-content {
   max-width: 860px;
@@ -1022,4 +1069,361 @@
   max-height: 92vh;
   border-radius: 6px;
   box-shadow: 0 8px 40px rgba(0, 0, 0, 0.6);
+}
+
+/* ---- workflows: phases, agents, their steps ------------------------------- */
+.cu-wf-ring {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.cu-wf-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin: 0 2px;
+  background: var(--text-faint);
+}
+.cu-wf-dot.ok {
+  background: #3fb950;
+}
+.cu-wf-dot.err {
+  background: var(--danger);
+}
+.cu-wf-doing {
+  border-top: 1px solid var(--border);
+  padding: 5px 10px 5px 28px;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cu-wf-phases {
+  border-top: 1px solid var(--border);
+}
+.cu-wf-phline {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 9px;
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.cu-wf-phline:hover {
+  background: var(--bg-hover);
+}
+.cu-wf-phline b {
+  color: var(--text);
+  font-weight: 600;
+}
+.cu-wf-phtext {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cu-wf-phchev {
+  color: var(--text-faint);
+  flex-shrink: 0;
+  transition: transform 120ms ease;
+}
+.cu-wf-phases.open .cu-wf-phchev {
+  transform: rotate(90deg);
+}
+.cu-wf-steps-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 10px 8px 28px;
+}
+.cu-wf-arrow {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+.cu-wf-phase {
+  font-size: 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1px 8px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+.cu-wf-phase.done {
+  color: var(--text-muted);
+}
+.cu-wf-phase.now {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft, transparent);
+}
+.cu-wf-phase.failed {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+}
+.cu-wf-phase.skipped {
+  text-decoration: line-through;
+  opacity: 0.7;
+}
+.cu-wf-agents {
+  border-top: 1px solid var(--border);
+}
+.cu-wf-more,
+.cu-wf-all-btn {
+  background: transparent;
+  border: none;
+  color: var(--accent);
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 4px 10px 4px 28px;
+}
+.cu-wf-all-btn {
+  padding: 3px 0;
+}
+.cu-wf-more:hover,
+.cu-wf-all-btn:hover {
+  text-decoration: underline;
+}
+.cu-wf-agent + .cu-wf-agent {
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.cu-wf-arow {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 9px 5px 11px;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.cu-wf-arow > .cu-wf-ring,
+.cu-wf-arow > .cu-wf-dot {
+  margin-top: 4px;
+}
+.cu-wf-arow:hover {
+  background: var(--bg-hover);
+}
+.cu-wf-aname {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+}
+.cu-wf-label {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.cu-wf-type {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.cu-wf-aline {
+  flex-basis: 100%;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cu-wf-aline.bad {
+  color: var(--danger);
+}
+.cu-wf-num {
+  color: var(--text-faint);
+  font-size: 11px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding-top: 1px;
+}
+.cu-wf-asteps {
+  padding: 0 10px 7px 30px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.cu-wf-asteps > .cu-wf-aline {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin-bottom: 3px;
+}
+.cu-wf-step {
+  position: relative;
+  padding: 1px 0 1px 12px;
+  overflow-wrap: anywhere;
+}
+.cu-wf-step::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 8px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+.cu-wf-step.now {
+  color: var(--text);
+}
+.cu-wf-step.now::before {
+  background: var(--accent);
+}
+.cu-wf-all {
+  max-height: 170px;
+  overflow-y: auto;
+  margin: 2px 0 0;
+  padding: 4px 6px 4px 30px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  font-size: 11px;
+}
+.cu-wf-all li {
+  overflow-wrap: anywhere;
+  padding: 1px 0;
+}
+.cu-wf-note {
+  font-size: 11px;
+  margin-top: 3px;
+}
+.cu-wf-pad {
+  border-top: 1px solid var(--border);
+  padding: 6px 10px 6px 28px;
+  font-size: 12px;
+}
+.cu-wf-foot {
+  border-top: 1px solid var(--border);
+  padding: 5px 10px;
+  font-size: 11px;
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+
+/* A background task that ended: one quiet line. */
+.cu-taskline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 3px 0 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+  min-width: 0;
+}
+.cu-tl-what {
+  flex-shrink: 0;
+}
+.cu-tl-name {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.cu-tl-end {
+  flex-shrink: 0;
+  color: #3fb950;
+}
+.cu-taskline.bad .cu-tl-end {
+  color: var(--danger);
+}
+
+/* Running workflows, above the composer. */
+.cu-pill-wrap {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  margin-bottom: 6px;
+}
+.cu-agents-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-elev);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  padding: 3px 11px;
+  cursor: pointer;
+}
+.cu-agents-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.cu-agents-pill .tt-spin {
+  color: var(--accent);
+}
+.cu-pop {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(440px, 100%);
+  max-height: 46vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
+  padding: 4px 0;
+  z-index: 5;
+}
+.cu-pop-wf,
+.cu-pop-agent {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 4px 12px;
+  min-width: 0;
+}
+.cu-pop-wf {
+  justify-content: space-between;
+  font-weight: 600;
+  margin-top: 2px;
+}
+.cu-pop-agent {
+  padding-left: 20px;
+}
+.cu-pop-wf:hover,
+.cu-pop-agent:hover {
+  background: var(--bg-hover);
+}
+.cu-pop-label {
+  flex-shrink: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cu-pop-line {
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }

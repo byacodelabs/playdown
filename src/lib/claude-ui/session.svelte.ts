@@ -6,6 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { ChatModel, type ToolRow } from "./model.svelte";
+import { agentRunning, applyDisk, wfRunning, type WfAgent, type WfDisk, type WfStep } from "./workflow";
 import {
   allowLine,
   controlLine,
@@ -290,6 +291,7 @@ export class ClaudeUiSession {
     }
     const wasBusy = this.chat.busy;
     this.chat.ingest(line);
+    if (line.type === "system" && typeof line.subtype === "string" && line.subtype.startsWith("task_") && !line.owned_by_subagent) this.watchWorkflows();
     if (line.type === "result" || wasBusy !== this.chat.busy) this.emitStatus();
     if (line.type === "result") this.hooks.status(this.pending.length ? "blocked" : "done");
   }
@@ -354,6 +356,83 @@ export class ClaudeUiSession {
     }
   }
 
+  // ---- workflows -----------------------------------------------------------
+  // What a running workflow's agents are doing is read from their transcripts
+  // every few seconds (the stream only says when an agent starts or ends).
+
+  private wfTimer: ReturnType<typeof setInterval> | null = null;
+  private wfBusy = false;
+
+  private watchWorkflows() {
+    if (this.wfTimer || this.disposed) return;
+    this.wfTimer = setInterval(() => void this.pollWorkflows(), 3000);
+  }
+
+  private stopWatching() {
+    if (this.wfTimer) clearInterval(this.wfTimer);
+    this.wfTimer = null;
+  }
+
+  private async pollWorkflows() {
+    if (this.wfBusy) return;
+    const live = this.chat.wfTools.filter((t) => wfRunning(t.wf));
+    if (!live.length) {
+      this.stopWatching();
+      return;
+    }
+    this.wfBusy = true;
+    try {
+      for (const t of live) {
+        const ids = t.wf!.agents.filter((a) => a.agentId && agentRunning(a)).map((a) => a.agentId!);
+        if (ids.length) await this.readWorkflow(t, ids, false);
+      }
+    } finally {
+      this.wfBusy = false;
+    }
+  }
+
+  private async readWorkflow(t: ToolRow, agents: string[], rebuild: boolean) {
+    const wf = t.wf;
+    if (!wf?.runId || !this.sessionId) return;
+    try {
+      const d = await invoke<WfDisk>("claude_workflow_read", { cwd: this.cwd, id: this.sessionId, runId: wf.runId, agents, last: 3 });
+      applyDisk(wf, d, rebuild);
+    } catch {
+      wf.loaded = true; // files gone: show what the events said
+    }
+  }
+
+  /** A run seen in a resumed chat: its agents and how it ended, from its files. */
+  async loadWorkflow(t: ToolRow) {
+    const wf = t.wf;
+    if (!wf || wf.loaded) return;
+    wf.loaded = true;
+    await this.readWorkflow(t, [], !wfRunning(wf));
+  }
+
+  /** The newest steps of one agent (opened row), or every step ("Show all"). */
+  async loadAgentSteps(t: ToolRow, a: WfAgent, all: boolean): Promise<{ count: number; steps: WfStep[] } | null> {
+    const wf = t.wf;
+    if (!wf?.runId || !a.agentId || !this.sessionId) return null;
+    try {
+      if (!all) {
+        await this.readWorkflow(t, [a.agentId], false);
+        return null;
+      }
+      const r = await invoke<{ count: number; steps: WfStep[]; truncated: boolean }>("claude_workflow_steps", {
+        cwd: this.cwd,
+        id: this.sessionId,
+        runId: wf.runId,
+        agentId: a.agentId,
+      });
+      a.allSteps = r.steps;
+      a.allTruncated = r.truncated;
+      return r;
+    } catch {
+      return null;
+    }
+  }
+
   // ---- lifecycle -----------------------------------------------------------
 
   private dropListeners() {
@@ -364,6 +443,7 @@ export class ClaudeUiSession {
   /** Stop the process (tab closed, or handed off to a terminal). */
   async dispose() {
     this.disposed = true;
+    this.stopWatching();
     // A start in flight may already have a process that `running` does not
     // show yet: let it finish (it ends the process itself once it sees
     // `disposed`), then close. Resolves when the process is gone.

@@ -12,6 +12,7 @@ import type { ClaudeUiSession } from "./session.svelte";
 import type { Pic, Row, ToolRow, Turn } from "./model.svelte";
 import type { Json, PermissionRequest } from "./protocol";
 import { MODE_INFO } from "./protocol";
+import { agentFailed, agentLine, agentRunning, phaseView, wfRunning, type WfState } from "./workflow";
 import { EFFORT_LEVELS, alwaysLabel, hiddenTool, isAgentTool, localReply, modelChoices, prettyModel, splitAttached, toolDiff, toolTitle } from "./tools";
 
 /** Only the recent turns go to a phone. */
@@ -82,6 +83,8 @@ function simpleRow(r: Row, cwd: string, depth: number): Json | null {
       return { t: "note", l: r.level, x: clip(r.text, 2000) };
     case "compact":
       return { t: "compact" };
+    case "taskline":
+      return { t: "tl", w: r.what, n: clip(r.name, 300), ok: r.ok, e: r.end };
     case "tool":
       return hiddenTool(r.name) ? null : simpleTool(r, cwd, depth);
   }
@@ -98,7 +101,11 @@ function simpleTool(t: ToolRow, cwd: string, depth: number): Json {
     s: !t.done ? "run" : t.isError ? "err" : "ok",
   };
   if (t.bg) out.bg = t.bg.status;
-  if (t.name === "Bash") {
+  if (t.name === "Workflow") {
+    out.id = t.id;
+    if (t.wf) out.wf = simpleWf(t.wf);
+    if (t.wf && wfRunning(t.wf)) out.s = "run";
+  } else if (t.name === "Bash") {
     out.cmd = clip(i.command, 1200);
     const m = t.meta;
     const text = m && (typeof m.stdout === "string" || typeof m.stderr === "string") ? [m.stdout, m.stderr].filter(Boolean).join("\n") : (t.result ?? "");
@@ -120,6 +127,41 @@ function simpleTool(t: ToolRow, cwd: string, depth: number): Json {
     else if (t.isError && t.result) out.out = clip(t.result, 1500);
   }
   return out;
+}
+
+const MAX_WF_AGENTS = 40;
+const MAX_PHONE_STEPS = 400;
+
+/** A workflow card: phases, agents (newest last) and their latest steps. */
+function simpleWf(wf: WfState): Json {
+  const v = phaseView(wf);
+  const agentState = (a: WfState["agents"][number]) =>
+    agentRunning(a) ? (wfRunning(wf) ? "run" : "stop") : agentFailed(a) ? "err" : a.state === "stopped" || a.state === "killed" ? "stop" : "ok";
+  return {
+    st: wf.status,
+    nm: clip(wf.name ?? "", 120),
+    tid: wf.taskId ?? "",
+    ph: v.phases.map((p) => [clip(p.title, 80), p.state]),
+    cur: v.current,
+    nx: v.next ? clip(v.next, 80) : "",
+    more: Math.max(0, wf.agents.length - MAX_WF_AGENTS),
+    ag: wf.agents.slice(-MAX_WF_AGENTS).map((a) => ({
+      aid: a.agentId ?? "",
+      l: clip(a.label, 120),
+      ty: clip(a.type ?? "", 60),
+      s: agentState(a),
+      ln: clip(agentLine(a), 300),
+      st: (a.steps ?? []).slice(-3).map((x) => clip(x.text, 200)),
+      tc: a.toolCalls ?? 0,
+      tk: a.tokens ?? 0,
+      ms: agentRunning(a) ? 0 : (a.ms ?? 0),
+      t0: agentRunning(a) ? (a.startedAt ?? 0) : 0,
+    })),
+    tk: wf.tokens ?? 0,
+    tu: wf.toolUses ?? 0,
+    ms: wf.ms ?? (wf.startedAt && wf.endedAt ? wf.endedAt - wf.startedAt : 0),
+    t0: wfRunning(wf) ? (wf.startedAt ?? 0) : 0,
+  };
 }
 
 function simpleTurn(t: Turn, cwd: string, sid: string): Json {
@@ -186,6 +228,14 @@ function simpleMeta(s: ClaudeUiSession): Json {
     levels: EFFORT_LEVELS.map((l) => [l.v, l.label]),
     modes: MODE_INFO.map((m) => [m.mode, m.label, m.hint, !!m.danger]),
     ultraOk: c.commands.some((x) => x.name === "effort" && !!x.argumentHint?.includes("ultracode")),
+    // Running workflows, for the pill above the composer.
+    wfs: c.wfTools
+      .filter((t) => wfRunning(t.wf))
+      .map((t) => ({
+        id: t.id,
+        nm: clip(t.wf!.name ?? "Workflow", 120),
+        ag: t.wf!.agents.filter(agentRunning).map((a) => [clip(a.label, 120), clip(agentLine(a), 200)]),
+      })),
   };
 }
 
@@ -397,6 +447,17 @@ export async function handleUi(m: Req) {
         }
       }
       void invoke("bridge_ui_pic", { id: s.id, k: turn.key, n, mime, data }).catch(() => {});
+      break;
+    }
+    case "ui_steps": {
+      // Every step of one workflow agent ("Show all N steps").
+      const tool = isStr(m.tool, 128) ? s.chat.wfTools.find((t) => t.id === m.tool) : undefined;
+      const a = isStr(m.agent, 64) ? tool?.wf?.agents.find((x) => x.agentId === m.agent) : undefined;
+      if (!tool || !a) break;
+      const r = await s.loadAgentSteps(tool, a, true);
+      if (!r) break;
+      const steps = r.steps.slice(-MAX_PHONE_STEPS).map((x) => clip(x.text, 200));
+      void invoke("bridge_ui_steps", { id: s.id, tool: tool.id, agent: a.agentId, count: r.count, steps }).catch(() => {});
       break;
     }
     case "ui_interrupt":
