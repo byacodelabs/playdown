@@ -7,6 +7,7 @@
   import Rows from "./Rows.svelte";
   import PermissionCard from "./PermissionCard.svelte";
   import Composer from "./Composer.svelte";
+  import AgentsPill from "./AgentsPill.svelte";
   import "./claude-ui.css";
 
   // A chat-UI Claude session in the terminal stage: same slot, same
@@ -28,11 +29,55 @@
   function onScroll() {
     if (!scroller) return;
     stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
+    schedulePin();
   }
+
+  // Your message stays pinned at the top once it scrolls out of view, until
+  // the next one of yours comes up and pushes it out.
+  let pinned = $state<{ key: string; text: string; shift: number } | null>(null);
+  let pinH = $state(0);
+  let pinRaf = 0;
+  function schedulePin() {
+    if (!pinRaf) pinRaf = requestAnimationFrame(() => ((pinRaf = 0), updatePin()));
+  }
+  function updatePin() {
+    if (!scroller || !content || !session) return;
+    const top = scroller.getBoundingClientRect().top;
+    let cur: HTMLElement | null = null;
+    let next: HTMLElement | null = null;
+    for (const el of content.querySelectorAll<HTMLElement>(".cu-user[data-turn]")) {
+      if (el.getBoundingClientRect().bottom <= top + 2) cur = el;
+      else {
+        next = el;
+        break;
+      }
+    }
+    const key = cur?.dataset.turn;
+    const turn = key ? session.chat.turns.find((t) => t.key === key) : undefined;
+    if (!key || !turn?.user) {
+      pinned = null;
+      return;
+    }
+    const body = splitAttached(turn.user.text).body.trim();
+    const text = body || (turn.user.pics?.length || turn.user.images ? "🖼 Picture" : "Attached files");
+    const gap = next ? next.getBoundingClientRect().top - top : Infinity;
+    pinned = { key, text, shift: Math.min(0, gap - pinH - 8) };
+  }
+  // The pin's height is known only after it renders (one or two lines): place it again then.
+  $effect(() => {
+    void pinH;
+    schedulePin();
+  });
+  function jumpToPinned() {
+    const el = pinned && content?.querySelector<HTMLElement>(`.cu-user[data-turn="${CSS.escape(pinned.key)}"]`);
+    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
   let ro: ResizeObserver | undefined;
   onMount(() => {
     ro = new ResizeObserver(() => {
       if (stick && scroller) scroller.scrollTop = scroller.scrollHeight;
+      schedulePin();
     });
     if (content) ro.observe(content);
   });
@@ -57,6 +102,7 @@
 
   onDestroy(() => {
     ro?.disconnect();
+    if (pinRaf) cancelAnimationFrame(pinRaf);
     void claudeUi.dispose(id);
   });
 </script>
@@ -70,6 +116,12 @@
     </div>
   {/if}
   {#if session}
+    <div class="cu-scroll-wrap">
+    {#if pinned}
+      <div class="cu-pin-row" style:transform="translateY({pinned.shift}px)">
+        <button class="cu-pinned" bind:clientHeight={pinH} onclick={jumpToPinned} title="Go to this message"><span class="cu-pinned-text">{pinned.text}</span></button>
+      </div>
+    {/if}
     <div class="cu-scroll" bind:this={scroller} onscroll={onScroll}>
       <div class="cu-content" bind:this={content}>
         {#if session.loading}
@@ -97,7 +149,7 @@
                 <div class="cu-cmdline">{t.user.text}</div>
               {:else if t.user}
                 {@const att = splitAttached(t.user.text)}
-                <div class="cu-user">
+                <div class="cu-user" data-turn={t.key}>
                   {#if t.user.pics?.length || att.files.length || t.user.images}
                     <div class="cu-atts">
                       {#each t.user.pics ?? [] as pic, n (n)}
@@ -134,6 +186,7 @@
         {/if}
       </div>
     </div>
+    </div>
 
     <div class="cu-dock">
       {#if session.pending.length}
@@ -141,6 +194,7 @@
           <PermissionCard {session} req={session.pending[0]} active={focused && visible} />
         {/key}
       {/if}
+      <AgentsPill {session} />
       <!-- Stays mounted under a request card, so a half-typed message survives. -->
       <Composer bind:this={composer} {session} />
     </div>

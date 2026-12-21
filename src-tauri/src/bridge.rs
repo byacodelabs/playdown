@@ -420,6 +420,14 @@ pub fn bridge_ui_pic(hub: State<Hub>, id: String, k: String, n: u32, mime: Strin
     let _ = hub.ui_tx.send((id, line));
 }
 
+/// A phone asked for every step of one workflow agent (it only has the
+/// newest few): the frontend answers, to phones watching that chat.
+#[tauri::command]
+pub fn bridge_ui_steps(hub: State<Hub>, id: String, tool: String, agent: String, count: usize, steps: serde_json::Value) {
+    let line = json!({ "ev": "ui_steps", "id": id, "tool": tool, "agent": agent, "count": count, "steps": steps }).to_string();
+    let _ = hub.ui_tx.send((id, line));
+}
+
 /// The answer to a phone's `ui_history`: past Claude sessions of the open
 /// folder (computed by the frontend), to companions that asked for chat UIs.
 #[tauri::command]
@@ -606,9 +614,9 @@ impl Drop for UiAttach {
 /// Largest `ui_send` request: text plus base64 attachments.
 const MAX_UI_SEND: usize = 16 * 1024 * 1024;
 
-const UI_OPS: [&str; 10] = [
+const UI_OPS: [&str; 11] = [
     "ui_send", "ui_allow", "ui_deny", "ui_interrupt", "ui_mode", "ui_model", "ui_effort", "ui_open",
-    "ui_pic", "ui_history",
+    "ui_pic", "ui_history", "ui_steps",
 ];
 
 #[cfg(unix)]

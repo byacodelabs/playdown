@@ -60,6 +60,7 @@ Client → Playdown:
 | `ui_open` | `resume`?, `title`?, `terminal`? | open a new chat-UI session on the computer; with `resume` (a Claude session id) continue that past session instead, in a terminal when `terminal` is true |
 | `ui_history` | - | list past Claude sessions of the folder Playdown has open; answered with a `ui_history` event |
 | `ui_pic` | `id`, `k`, `n` | send the full picture `n` of the turn with key `k` (a thumbnail in the chat is only ~144 px). Answered with a `ui_pic` event to companions watching `id`; never cached. Read-only. |
+| `ui_steps` | `id`, `tool`, `agent` | every step of one agent of a workflow (`tool` is the workflow row's `id`, `agent` an agent's `aid`). Answered with a `ui_steps` event to companions watching `id`. Read-only. |
 
 Playdown → client:
 
@@ -69,11 +70,14 @@ conversation), so streaming sends only the turn that changed. `offset` is how
 many older turns Playdown left out (only the latest 40 are kept). `meta` and
 `pending` are always whole.
 
-- `meta`: `st` (status), `busy`, `starting`, `mode`, `model`, `modelName`, `effort`, `ultra`, `tok`, `cost`, `cwd`, `err`, and the choices to offer: `models` (`{v,t,s,e}`), `levels` (`[value,label]`), `modes` (`[value,label,hint,danger]`), `ultraOk`.
+- `meta`: `st` (status), `busy`, `starting`, `mode`, `model`, `modelName`, `effort`, `ultra`, `tok`, `cost`, `cwd`, `err`, and the choices to offer: `models` (`{v,t,s,e}`), `levels` (`[value,label]`), `modes` (`[value,label,hint,danger]`), `ultraOk`; `wfs`: running workflows `{ id (the workflow row), nm, ag: [[agent label, what it is doing]] }`.
 - `pending`: waiting requests, each `{ r, n }` plus `v`/`d` (verb, detail), `cmd`, `diff` (`[sign, text]` lines), `always` (label), or `q` (questions `{q,h,m,o:[{l,d}]}`), or `plan`.
-- a turn: `{ k, d (done), u? (user text), i? (image count), ims? (a ~144 px JPEG data URL per image, `""` until ready), fl? (names of files the phone attached), c? (command), div? (a divider label instead of rows), ms?, rows }`. A row is `{t:"text",x}`, `{t:"think",on,ms}`, `{t:"note",l,x}`, `{t:"compact"}` or `{t:"tool",n,v,d,s ("run"|"ok"|"err")}` with any of `cmd`, `out`, `diff`, `todos`, `plan`, `res`, `bg`, `kids` (a subagent's own rows, nested).
+- a turn: `{ k, d (done), u? (user text), i? (image count), ims? (a ~144 px JPEG data URL per image, `""` until ready), fl? (names of files the phone attached), c? (command), div? (a divider label instead of rows), ms?, rows }`. A row is `{t:"text",x}`, `{t:"think",on,ms}`, `{t:"note",l,x}`, `{t:"compact"}` or `{t:"tool",n,v,d,s ("run"|"ok"|"err")}` with any of `cmd`, `out`, `diff`, `todos`, `plan`, `res`, `bg`, `kids` (a subagent's own rows, nested). `{t:"tl",w,n,ok,e}` is a background task that ended, as one line (`w`: Workflow, Command, Agent or Task; `n`: its name; `e`: finished, completed, failed, "Exit code N" …).
+- a `Workflow` tool row also has `id` and `wf`: `{ st (running|completed|failed|stopped|unknown), nm, tid (task id), ph: [[title, done|now|todo|skipped|failed|stopped]], cur (index of the current phase, -1 none), nx (next phase), more (older agents left out), ag, tk (tokens), tu (tool uses), ms, el }`. Each agent: `{ aid, l (label), ty (agent type), s (run|ok|err|stop), ln (what it is doing, or how it ended), st (its latest steps, at most 3), tc (tool calls), tk, ms, el }`. `el` (how long it has been running, ms, in steps of 5 s: the phone has its own clock) is set only while it runs; `ms` once it ended.
 
 `ui_pic` event: `{ "ev": "ui_pic", id, k, n, mime, data (b64) }` (a copy of at most ~1600 px).
+
+`ui_steps` event: `{ "ev": "ui_steps", id, tool, agent, count, steps: [text] }` (the newest 400 at most, oldest first).
 
 `ui_history` event (to every companion with the capability): `{ "ev": "ui_history", cwd, sessions: [{ id, t (title), p (last prompt), m (modified, seconds), sz (bytes), rid (the open chat row for it, or null) }] }`, newest first, at most 60.
 
