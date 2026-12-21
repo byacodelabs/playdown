@@ -1,0 +1,1025 @@
+/* Claude chat UI, shown in the terminal stage. Every class is prefixed cu- so
+   nothing touches Playdown's own styles; colours come from Playdown's theme
+   tokens. Loaded only when the first chat session opens (the terminal-list
+   badge and row styles live in app.css, since every row uses them). */
+
+.term-view.cu-view {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  font-family: var(--sans);
+  font-size: 13.5px;
+  color: var(--text);
+}
+.cu-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.cu-content {
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 14px 18px 8px;
+}
+.cu-faint {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.cu-pad {
+  padding: 4px 2px;
+}
+.cu-center {
+  text-align: center;
+  padding: 10px;
+}
+.cu-empty {
+  margin-top: 18vh;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cu-empty-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* ---- turns ----------------------------------------------------------------- */
+.cu-turn {
+  margin-bottom: 14px;
+}
+/* Only YOUR messages are bubbles: right-aligned, tinted. Everything else
+   (replies, tools, notices, commands) is flush left and unboxed. */
+.cu-user {
+  width: fit-content;
+  max-width: 85%;
+  margin: 8px 0 12px auto;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: 12px 12px 3px 12px;
+  padding: 7px 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+/* A slash command you ran: a quiet line, not a message. */
+.cu-cmdline {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text-faint);
+  margin: 6px 0 2px;
+}
+.cu-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.cu-divider::before,
+.cu-divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px dashed var(--border);
+}
+.cu-turn-meta {
+  color: var(--text-faint);
+  font-size: 11px;
+  margin: 2px 0 0 2px;
+}
+.cu-working {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+  padding: 4px 2px;
+}
+
+/* ---- text ------------------------------------------------------------------ */
+.cu-text {
+  margin: 4px 0 8px;
+}
+.markdown-body.cu-md {
+  max-width: none;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.markdown-body.cu-md pre {
+  font-size: 12px;
+}
+.cu-text.streaming .cu-md > *:last-child::after {
+  content: "▍";
+  color: var(--text-faint);
+  margin-left: 1px;
+}
+
+.cu-thinking,
+.cu-compact {
+  margin: 4px 0 8px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+.cu-thinking summary,
+.cu-compact summary,
+.cu-prompt-box summary {
+  cursor: pointer;
+  user-select: none;
+  font-style: italic;
+}
+.cu-thinking-body {
+  white-space: pre-wrap;
+  border-left: 2px solid var(--border);
+  padding: 4px 0 4px 10px;
+  margin: 6px 0 0 3px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+/* System notes: plain muted text with an info mark, never a box. */
+.cu-notice {
+  font-size: 12px;
+  padding: 1px 0 1px 18px;
+  margin: 3px 0 6px;
+  position: relative;
+  color: var(--text-faint);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.cu-notice::before {
+  content: "ⓘ";
+  position: absolute;
+  left: 0;
+}
+.cu-notice.warn {
+  color: var(--diff-mod-edge);
+}
+.cu-notice.error {
+  color: var(--danger);
+}
+.cu-notice.error::before {
+  content: "⚠";
+}
+
+/* ---- tool cards ------------------------------------------------------------ */
+.cu-tool {
+  margin: 4px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elev);
+  overflow: hidden;
+}
+.cu-tool.err {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+}
+.cu-tool-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 9px;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.cu-tool-head:hover {
+  background: var(--bg-hover);
+}
+.cu-tool-state {
+  width: 12px;
+  display: inline-flex;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.cu-ok {
+  color: #3fb950;
+  font-size: 9px;
+}
+.cu-x {
+  color: var(--danger);
+  font-size: 11px;
+}
+.cu-tool-verb {
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.cu-tool-detail {
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.cu-tool-note,
+.cu-tool-bg {
+  color: var(--text-faint);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+.cu-tool-bg {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 0 6px;
+}
+.cu-chev {
+  color: var(--text-faint);
+  transition: transform 120ms ease;
+  flex-shrink: 0;
+}
+.cu-chev.open {
+  transform: rotate(90deg);
+}
+.cu-tool-body {
+  border-top: 1px solid var(--border);
+  padding: 6px 9px 8px;
+  background: var(--bg);
+}
+.cu-cmd,
+.cu-out {
+  margin: 0 0 4px;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.cu-cmd {
+  color: var(--text);
+}
+.cu-prompt {
+  color: var(--accent);
+  user-select: none;
+}
+.cu-out {
+  color: var(--text-muted);
+  max-height: 480px;
+  overflow-y: auto;
+}
+.cu-out.cu-faint {
+  color: var(--text-faint);
+}
+.cu-errtext {
+  color: var(--danger);
+}
+.cu-more {
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-size: 12px;
+  padding: 2px 0;
+  cursor: pointer;
+}
+.cu-file {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-faint);
+  margin-bottom: 4px;
+}
+.cu-diff {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-x: auto;
+  border-radius: 4px;
+}
+.cu-dl {
+  white-space: pre;
+  padding-right: 8px;
+}
+.cu-dl.add {
+  background: var(--diff-add-line);
+}
+.cu-dl.del {
+  background: var(--diff-del-line);
+}
+.cu-dl.hunk {
+  color: var(--text-faint);
+  padding: 2px 0;
+}
+.cu-dg {
+  display: inline-block;
+  width: 16px;
+  text-align: center;
+  color: var(--text-faint);
+  user-select: none;
+}
+.cu-todos {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.cu-todos li {
+  display: flex;
+  gap: 7px;
+  padding: 1px 0;
+}
+.cu-todos li.completed {
+  color: var(--text-faint);
+  text-decoration: line-through;
+}
+.cu-todos li.in_progress {
+  font-weight: 600;
+}
+.cu-todo-g {
+  width: 12px;
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.cu-prompt-box {
+  margin-bottom: 6px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+.cu-children {
+  border-left: 2px solid var(--border);
+  padding-left: 10px;
+  margin: 4px 0 6px 2px;
+}
+.cu-agent-result {
+  border-top: 1px dashed var(--border);
+  padding-top: 6px;
+  margin-top: 4px;
+}
+.cu-q {
+  font-weight: 600;
+  padding: 2px 0;
+}
+
+/* ---- dock: request cards + composer --------------------------------------- */
+.cu-dock {
+  flex-shrink: 0;
+  max-width: 860px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 0 18px 12px;
+  box-sizing: border-box;
+}
+.cu-perm {
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  max-height: 55vh;
+  overflow-y: auto;
+  outline: none;
+}
+.cu-perm-title {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.cu-perm-diff {
+  max-height: 260px;
+  overflow-y: auto;
+  margin-bottom: 6px;
+}
+.cu-plan {
+  max-height: 34vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  background: var(--bg);
+}
+.cu-perm-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.cu-perm-actions.col {
+  flex-direction: column;
+  gap: 4px;
+}
+.cu-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.cu-choice:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.cu-choice kbd {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-faint);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0 4px;
+}
+.cu-deny {
+  margin-top: 8px;
+}
+.cu-deny textarea,
+.cu-other {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font: inherit;
+  resize: vertical;
+}
+.cu-askq {
+  margin: 6px 0 10px;
+}
+.cu-askq-text {
+  margin: 4px 0 6px;
+}
+.cu-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cu-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text);
+  cursor: pointer;
+}
+.cu-opt.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.cu-opt-label {
+  font-weight: 600;
+  font-size: 13px;
+}
+.cu-opt-desc {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.cu-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 0 7px;
+  margin-right: 6px;
+  flex-shrink: 0;
+}
+.cu-chip-x {
+  background: none;
+  border: none;
+  color: inherit;
+  padding: 0;
+  cursor: pointer;
+}
+
+.cu-composer {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  padding: 8px 10px 6px;
+}
+.cu-composer:focus-within {
+  border-color: var(--accent);
+}
+.cu-composer textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  line-height: 1.45;
+  max-height: 240px;
+}
+.cu-imgs {
+  margin-bottom: 6px;
+}
+.cu-bar {
+  display: flex;
+  flex-wrap: wrap; /* narrow panes: the pills and the send button wrap, never clip */
+  align-items: center;
+  gap: 4px 6px;
+  margin-top: 4px;
+}
+.cu-spacer {
+  flex: 1;
+  min-width: 0;
+}
+.cu-pill {
+  white-space: nowrap;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  border-radius: 10px;
+  padding: 1px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.cu-pill:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.cu-meta {
+  color: var(--text-faint);
+  font-size: 11px;
+  font-family: var(--mono);
+}
+.cu-send {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: none;
+  background: var(--accent);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cu-send:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.cu-send.stop {
+  background: var(--text-muted);
+  font-size: 10px;
+}
+.cu-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 4px);
+  max-height: 260px;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  z-index: 5;
+}
+.cu-menu li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 5px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.cu-menu li.sel {
+  background: var(--accent-soft);
+}
+.cu-menu-label {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+.cu-menu-hint {
+  color: var(--text-faint);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---- history picker -------------------------------------------------------- */
+.cu-picker .qo-rel {
+  min-width: 0;
+}
+.cu-picker-foot {
+  border-top: 1px solid var(--border);
+  color: var(--text-faint);
+  font-size: 11.5px;
+  padding: 6px 14px;
+}
+
+/* ---- scrollbars ----------------------------------------------------------- */
+/* Always visible (macOS hides overlay bars until you scroll, which reads as
+   "no scrollbar"), with a thumb that stands out from the background. */
+.cu-view ::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+.cu-view ::-webkit-scrollbar-track {
+  background: var(--bg-elev);
+  border-left: 1px solid var(--border);
+}
+.cu-view ::-webkit-scrollbar-thumb {
+  background: var(--text-faint);
+  border: 3px solid var(--bg-elev);
+  border-radius: 8px;
+  min-height: 36px;
+}
+.cu-view ::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+.cu-view ::-webkit-scrollbar-corner {
+  background: var(--bg-elev);
+}
+
+/* ---- model + effort picker ------------------------------------------------- */
+.cu-pill.open {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.cu-mm-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 19;
+}
+.cu-mm {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  width: min(430px, 100%);
+  max-height: min(560px, 80vh);
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+  z-index: 20;
+}
+.cu-mm-list {
+  flex: 1 1 auto;
+  min-height: 90px;
+  overflow-y: auto;
+}
+.cu-mm-sec {
+  flex-shrink: 0;
+}
+.cu-mm-head,
+.cu-mm-group {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 8px 6px;
+}
+.cu-mm-group {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.cu-mm-item {
+  position: relative;
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 7px 34px 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+}
+.cu-mm-item:hover,
+.cu-mm-item:focus-visible {
+  background: var(--bg-hover);
+  outline: none;
+}
+.cu-mm-item.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.cu-mm-title {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.cu-mm-sub {
+  display: block;
+  margin-top: 1px;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+.cu-mm-check {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--accent);
+  font-weight: 700;
+}
+.cu-mm-sec {
+  margin-top: 8px;
+  padding: 10px 10px 8px;
+  border-top: 1px solid var(--border);
+}
+.cu-mm-sec.off .cu-mm-lab {
+  opacity: 0.6;
+}
+.cu-mm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.cu-mm-lab {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.cu-mm-val {
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-left: 4px;
+}
+.cu-mm-reset {
+  font-size: 11.5px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.cu-mm-reset:hover {
+  color: var(--text);
+}
+.cu-mm-note {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+
+/* Effort: five stops on a track; the chosen stop is the big knob. */
+.cu-slider {
+  position: relative;
+  height: 28px;
+  margin: 8px 9px 0;
+}
+.cu-slider-track,
+.cu-slider-fill {
+  position: absolute;
+  left: 0;
+  top: 12px;
+  height: 4px;
+  border-radius: 2px;
+}
+.cu-slider-track {
+  right: 0;
+  background: var(--bg-hover);
+}
+.cu-slider-fill {
+  background: var(--accent);
+}
+.cu-stop {
+  position: absolute;
+  top: 8px;
+  width: 12px;
+  height: 12px;
+  margin-left: -6px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid var(--bg-hover);
+  background: var(--bg-elev);
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.cu-stop.passed {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.cu-stop.sel {
+  top: 3px;
+  width: 22px;
+  height: 22px;
+  margin-left: -11px;
+  border: 2px solid var(--accent);
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+.cu-stop:disabled {
+  cursor: default;
+}
+.cu-stop:not(:disabled):hover {
+  border-color: var(--accent);
+}
+.cu-stop:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.cu-switch {
+  flex-shrink: 0;
+  width: 38px;
+  height: 22px;
+  padding: 2px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--bg-hover);
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.cu-switch span {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition: transform 0.12s;
+}
+.cu-switch.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.cu-switch.on span {
+  background: #fff;
+  transform: translateX(16px);
+}
+.cu-switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ---- permission mode picker ------------------------------------------------ */
+.cu-mode-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.cu-mode-keys {
+  font-weight: 400;
+  color: var(--text-faint);
+}
+.cu-mode-keys kbd {
+  font-family: var(--sans);
+  font-size: 11px;
+  padding: 0 5px;
+  margin-right: 3px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-soft);
+  color: var(--text-muted);
+}
+.cu-mode-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.cu-mode-ico {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.cu-mode-text {
+  flex: 1;
+  min-width: 0;
+}
+.cu-mode-item.on .cu-mode-ico {
+  color: var(--accent);
+}
+/* Bypass: red, so it never looks like the other choices. */
+.cu-mode-item.danger {
+  background: rgba(248, 81, 73, 0.1);
+  margin-top: 4px;
+}
+.cu-mode-item.danger .cu-mode-ico,
+.cu-mode-item.danger .cu-mm-title {
+  color: var(--danger);
+}
+.cu-mode-item.danger:hover {
+  background: rgba(248, 81, 73, 0.18);
+}
+.cu-mode-item.danger.on {
+  border-color: var(--danger);
+  background: rgba(248, 81, 73, 0.16);
+}
+.cu-mode-item.danger .cu-mm-check {
+  color: var(--danger);
+}
+.cu-pill.danger {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: rgba(248, 81, 73, 0.12);
+  font-weight: 600;
+}
+.cu-composer.bypass {
+  border-color: var(--danger);
+}
+
+/* ---- bypass confirmation ---------------------------------------------------- */
+.cu-bypass {
+  padding: 14px 16px;
+  width: min(380px, calc(100% - 16px));
+}
+.cu-bypass-title {
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--danger);
+  margin-bottom: 6px;
+}
+.cu-bypass-text {
+  margin: 0 0 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.cu-bypass-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.cu-danger-btn {
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--danger);
+  background: var(--danger);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cu-danger-btn:hover {
+  filter: brightness(1.1);
+}
+
+/* Pictures and files on your messages: thumbnails that open full size. */
+.cu-atts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.cu-thumb {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-elev, transparent);
+  cursor: zoom-in;
+  line-height: 0;
+}
+.cu-thumb img {
+  width: 72px;
+  height: 72px;
+  object-fit: cover;
+  display: block;
+}
+.cu-thumb:hover {
+  border-color: var(--accent);
+}
+.cu-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cu-file:hover {
+  border-color: var(--accent);
+}
+.cu-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.82);
+  cursor: zoom-out;
+}
+.cu-lightbox img {
+  max-width: 92vw;
+  max-height: 92vh;
+  border-radius: 6px;
+  box-shadow: 0 8px 40px rgba(0, 0, 0, 0.6);
+}

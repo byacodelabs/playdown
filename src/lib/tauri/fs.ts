@@ -54,7 +54,7 @@ function toNodes(host: string, dir: string, list: RemoteNode[]): FileNode[] {
 /** Folder tree under `path`. `truncated`: a huge remote folder, cut short. */
 export async function listTree(path: string): Promise<{ nodes: FileNode[]; truncated: boolean }> {
   const r = splitRemote(path);
-  if (!r) return { nodes: await invoke<FileNode[]>("list_dir_tree", { path }), truncated: false };
+  if (!r) return invoke<{ nodes: FileNode[]; truncated: boolean }>("list_dir_tree", { path });
   const t = await fsReq<{ tree: RemoteNode[]; truncated: boolean }>(r.host, { op: "tree", path: r.path });
   return { nodes: toNodes(r.host, r.path, t.tree), truncated: t.truncated };
 }

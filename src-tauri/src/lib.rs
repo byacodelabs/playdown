@@ -1,6 +1,8 @@
 mod agent_setup;
 mod agent_usage;
 mod bridge;
+mod claude_history;
+mod claude_session;
 mod git;
 mod html_preview;
 mod meter_bridge;
@@ -65,13 +67,26 @@ const SKIP_DIRS: [&str; 8] = [
     ".cache",
 ];
 
-/// Recursively build the full file tree (all files and folders, including
-/// dotfiles like `.claude` / `.gitignore`). Only the heavy build/VCS
-/// directories in `SKIP_DIRS` are pruned.
-fn build_tree(dir: &Path) -> Vec<FileNode> {
+/// Most entries one folder tree may hold. A bigger folder (a workspace of
+/// many repos has millions) is cut by depth instead, so the window never
+/// waits on, or holds in memory, a tree nobody can scroll through.
+const MAX_TREE_NODES: usize = 60_000;
+
+/// What `build_tree` has left to spend, and whether it stopped short.
+struct Walk {
+    left: usize,
+    /// A folder at the depth limit was not opened.
+    cut: bool,
+}
+
+/// Recursively build the file tree (all files and folders, including
+/// dotfiles like `.claude` / `.gitignore`), `depth` levels deep. Only the
+/// heavy build/VCS directories in `SKIP_DIRS` are pruned. `None` once the
+/// entry budget runs out.
+fn build_tree(dir: &Path, depth: u32, w: &mut Walk) -> Option<Vec<FileNode>> {
     let read = match fs::read_dir(dir) {
         Ok(r) => r,
-        Err(_) => return Vec::new(),
+        Err(_) => return Some(Vec::new()),
     };
 
     let mut paths: Vec<PathBuf> = read.filter_map(|e| e.ok().map(|e| e.path())).collect();
@@ -88,7 +103,16 @@ fn build_tree(dir: &Path) -> Vec<FileNode> {
             if SKIP_DIRS.contains(&name.as_str()) {
                 continue;
             }
-            let children = build_tree(&path);
+            if w.left == 0 {
+                return None;
+            }
+            w.left -= 1;
+            let children = if depth > 1 {
+                build_tree(&path, depth - 1, w)?
+            } else {
+                w.cut = true;
+                Vec::new()
+            };
             nodes.push(FileNode {
                 name,
                 path: path.to_string_lossy().into_owned(),
@@ -96,6 +120,10 @@ fn build_tree(dir: &Path) -> Vec<FileNode> {
                 children: Some(children),
             });
         } else {
+            if w.left == 0 {
+                return None;
+            }
+            w.left -= 1;
             nodes.push(FileNode {
                 name,
                 path: path.to_string_lossy().into_owned(),
@@ -110,16 +138,89 @@ fn build_tree(dir: &Path) -> Vec<FileNode> {
         (false, true) => std::cmp::Ordering::Greater,
         _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
     });
-    nodes
+    Some(nodes)
 }
 
-#[tauri::command]
-fn list_dir_tree(path: String) -> Result<Vec<FileNode>, String> {
-    let p = Path::new(&path);
-    if !p.is_dir() {
-        return Err(format!("Not a directory: {path}"));
+#[derive(Serialize)]
+struct TreeResult {
+    nodes: Vec<FileNode>,
+    /// The folder was too big to list whole: deeper levels are left out.
+    truncated: bool,
+}
+
+/// The whole tree when it fits `MAX_TREE_NODES`; otherwise the deepest cut
+/// that does, so every top-level folder is still there.
+fn tree_within_budget(p: &Path) -> TreeResult {
+    tree_with_limit(p, MAX_TREE_NODES)
+}
+
+/// How many levels, counted from the top, fit in `max` entries (`u32::MAX`
+/// when everything fits). One pass over the folders, a level at a time, and it
+/// stops reading as soon as a level would not fit, so the cost stays near
+/// `max` however big the folder is. Never less than 1: the top level is
+/// always shown.
+fn fitting_depth(root: &Path, max: usize) -> u32 {
+    let mut level = vec![root.to_path_buf()];
+    let mut total = 0usize;
+    let mut depth = 0u32;
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for dir in &level {
+            let Ok(read) = fs::read_dir(dir) else { continue };
+            for entry in read.flatten() {
+                let path = entry.path();
+                let is_dir = path.is_dir();
+                if is_dir && entry.file_name().to_str().is_some_and(|n| SKIP_DIRS.contains(&n)) {
+                    continue;
+                }
+                total += 1;
+                if total > max {
+                    return depth.max(1);
+                }
+                if is_dir {
+                    next.push(path);
+                }
+            }
+        }
+        depth += 1;
+        level = next;
     }
-    Ok(build_tree(p))
+    u32::MAX
+}
+
+fn tree_with_limit(p: &Path, max: usize) -> TreeResult {
+    build_capped(p, fitting_depth(p, max), max)
+}
+
+/// Build to `depth`, spending at most `max` entries. `fitting_depth` counted
+/// the levels with the same rules, so the budget only runs out if the folder
+/// grew between the two passes; then fall back to the top level alone, which
+/// is always shown (so it may exceed `max`).
+fn build_capped(p: &Path, depth: u32, max: usize) -> TreeResult {
+    let left = if depth <= 1 { usize::MAX } else { max };
+    let mut w = Walk { left, cut: false };
+    match build_tree(p, depth, &mut w) {
+        Some(nodes) => TreeResult { nodes, truncated: w.cut },
+        None => {
+            let mut top = Walk { left: usize::MAX, cut: false };
+            let nodes = build_tree(p, 1, &mut top).unwrap_or_default();
+            TreeResult { nodes, truncated: true }
+        }
+    }
+}
+
+/// Runs off the main thread: a big folder must not freeze the window.
+#[tauri::command]
+async fn list_dir_tree(path: String) -> Result<TreeResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = Path::new(&path);
+        if !p.is_dir() {
+            return Err(format!("Not a directory: {path}"));
+        }
+        Ok(tree_within_budget(p))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -610,6 +711,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(launch)
         .manage(terminal::TerminalState::default())
+        .manage(claude_session::ClaudeState::default())
         .manage(bridge::Hub::default())
         .manage(remote::Companion::default())
         .manage(FsWatcher::default())
@@ -650,6 +752,8 @@ pub fn run() {
                     f.release_window(window.label());
                 }
                 app.state::<terminal::TerminalState>()
+                    .release_window(window.label());
+                app.state::<claude_session::ClaudeState>()
                     .release_window(window.label());
             }
         })
@@ -714,6 +818,13 @@ pub fn run() {
             terminal::term_write,
             terminal::term_resize,
             terminal::term_close,
+            claude_session::claude_open,
+            claude_session::claude_send,
+            claude_session::claude_close,
+            claude_history::claude_history_list,
+            claude_history::claude_history_read,
+            claude_history::claude_subagents,
+            claude_history::claude_subagent_read,
             servers::server_connect,
             servers::server_cancel,
             servers::server_disconnect,
@@ -728,6 +839,11 @@ pub fn run() {
             bridge::bridge_start,
             bridge::bridge_stop,
             bridge::bridge_sync,
+            bridge::bridge_ui_state,
+            bridge::bridge_ui_drop,
+            bridge::bridge_save_upload,
+            bridge::bridge_ui_pic,
+            bridge::bridge_ui_history,
             bridge::bridge_clients,
             bridge::bridge_disconnect,
             remote::remote_companion_installed,
@@ -746,6 +862,7 @@ pub fn run() {
             // ours).
             if let tauri::RunEvent::Exit = event {
                 remote::shutdown(&app.state::<remote::Companion>());
+                app.state::<claude_session::ClaudeState>().shutdown_all();
                 voice::shutdown();
                 quota::shutdown();
                 if let Some(f) = app.try_state::<std::sync::Arc<server_fs::ServerFs>>() {
@@ -756,4 +873,60 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+
+    fn touch(p: &Path) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, "x").unwrap();
+    }
+
+    #[test]
+    fn small_folder_is_listed_whole() {
+        let d = std::env::temp_dir().join(format!("pd-tree-small-{}", std::process::id()));
+        touch(&d.join("a/b/c.md"));
+        touch(&d.join("z.md"));
+        let t = tree_with_limit(&d, 100);
+        assert!(!t.truncated);
+        assert_eq!(t.nodes.len(), 2);
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn huge_folder_is_cut_by_depth_and_keeps_every_top_folder() {
+        let d = std::env::temp_dir().join(format!("pd-tree-big-{}", std::process::id()));
+        for repo in ["a", "b", "c"] {
+            for i in 0..40 {
+                touch(&d.join(format!("{repo}/src/f{i}.md")));
+            }
+        }
+        // 3 repos x (1 src + 40 files) + 3 repos = 126 entries; allow 20.
+        let t = tree_with_limit(&d, 20);
+        assert!(t.truncated);
+        let names: Vec<_> = t.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        fs::remove_dir_all(&d).ok();
+    }
+
+    /// The budget really stops the walk (the folder grew after it was counted):
+    /// the result falls back to the top level instead of reading everything.
+    #[test]
+    fn budget_is_enforced_when_the_folder_outgrows_the_count() {
+        let d = std::env::temp_dir().join(format!("pd-tree-grew-{}", std::process::id()));
+        for repo in ["a", "b", "c"] {
+            for i in 0..40 {
+                touch(&d.join(format!("{repo}/src/f{i}.md")));
+            }
+        }
+        // Full depth asked for, budget far below the folder's size.
+        let t = build_capped(&d, u32::MAX, 20);
+        assert!(t.truncated);
+        let names: Vec<_> = t.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        assert!(t.nodes.iter().all(|n| n.children.as_ref().is_some_and(|c| c.is_empty())));
+        fs::remove_dir_all(&d).ok();
+    }
 }

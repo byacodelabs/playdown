@@ -26,6 +26,48 @@ pub struct SessionInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom: Option<String>,
     pub status: String,
+    /// "claude-ui" for a chat-UI Claude session (no PTY). Only companions that
+    /// declared the `claude-ui` capability in `hello` are told about these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+/// What a chat-UI session looks like to a companion: the frontend pushes a
+/// simplified view (`meta`, `pending`, `turns`), the hub keeps the latest so a
+/// device that attaches later gets it whole. See BRIDGE_PROTOCOL.md.
+#[derive(Default)]
+struct UiState {
+    meta: serde_json::Value,
+    pending: serde_json::Value,
+    turns: Vec<serde_json::Value>,
+    /// Turns the frontend left out at the start (only the recent ones are kept).
+    offset: u64,
+}
+
+/// Replace `turns[from..]` with `tail` (the frontend sends only what changed).
+fn apply_ui_tail(turns: &mut Vec<serde_json::Value>, from: usize, tail: Vec<serde_json::Value>) {
+    turns.truncate(from.min(turns.len()));
+    turns.extend(tail);
+}
+
+/// The full state of every watched chat that has one (after a missed update).
+fn ui_resync(
+    all: &Mutex<HashMap<String, UiState>>,
+    watched: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    let all = all.lock().unwrap();
+    watched
+        .iter()
+        .filter_map(|id| all.get(id).map(|st| ui_event(id, st, 0, &st.turns)))
+        .collect()
+}
+
+fn ui_event(id: &str, st: &UiState, from: usize, tail: &[serde_json::Value]) -> String {
+    json!({
+        "ev": "ui", "id": id, "meta": st.meta, "pending": st.pending,
+        "offset": st.offset, "from": from, "turns": tail,
+    })
+    .to_string()
 }
 
 /// Per-session replay state: output ring + tracked DEC private modes.
@@ -70,8 +112,15 @@ fn now_secs() -> u64 {
 pub struct BridgeHub {
     /// Live PTY output, tee'd from the reader threads: (session id, bytes).
     output_tx: broadcast::Sender<(String, Vec<u8>)>,
-    /// Pre-serialized JSON-line events (session list changes).
-    event_tx: broadcast::Sender<String>,
+    /// Pre-serialized JSON-line events (session list changes). The flag marks
+    /// the list that includes chat-UI sessions (for `claude-ui` companions).
+    event_tx: broadcast::Sender<(bool, String)>,
+    /// Chat-UI updates: (session id, JSON line). Sent only to attached companions.
+    ui_tx: broadcast::Sender<(String, String)>,
+    ui_state: Mutex<HashMap<String, UiState>>,
+    /// How many companions watch each chat-UI session (the frontend only does
+    /// the work of building updates while someone does).
+    ui_watchers: Mutex<HashMap<String, u32>>,
     sessions: Mutex<Vec<SessionInfo>>,
     scrollback: Mutex<HashMap<String, SessionBuf>>,
     server: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
@@ -88,6 +137,9 @@ impl Default for BridgeHub {
         Self {
             output_tx: broadcast::channel(256).0,
             event_tx: broadcast::channel(64).0,
+            ui_tx: broadcast::channel(256).0,
+            ui_state: Mutex::new(HashMap::new()),
+            ui_watchers: Mutex::new(HashMap::new()),
             sessions: Mutex::new(Vec::new()),
             scrollback: Mutex::new(HashMap::new()),
             server: Mutex::new(None),
@@ -186,16 +238,200 @@ fn socket_path() -> Result<std::path::PathBuf, String> {
     Ok(std::path::Path::new(&home).join(".playdown").join("bridge.sock"))
 }
 
-fn sessions_event(sessions: &[SessionInfo]) -> String {
-    json!({ "ev": "sessions", "sessions": sessions }).to_string()
+fn sessions_event(sessions: &[SessionInfo], with_ui: bool) -> String {
+    let list: Vec<&SessionInfo> = sessions.iter().filter(|s| with_ui || s.kind.is_none()).collect();
+    json!({ "ev": "sessions", "sessions": list }).to_string()
 }
 
 /// Frontend pushes the authoritative session list (names + agent status)
 /// whenever anything changes; the bridge fans it out to companions.
 #[tauri::command]
 pub fn bridge_sync(hub: State<Hub>, sessions: Vec<SessionInfo>) {
-    *hub.sessions.lock().unwrap() = sessions.clone();
-    let _ = hub.event_tx.send(sessions_event(&sessions));
+    // Store first, then announce: a companion that connects in between reads
+    // the stored list for its snapshot, so it must already be the new one.
+    let (plain, with_ui) = (sessions_event(&sessions, false), sessions_event(&sessions, true));
+    *hub.sessions.lock().unwrap() = sessions;
+    let _ = hub.event_tx.send((false, plain));
+    let _ = hub.event_tx.send((true, with_ui));
+}
+
+/// Frontend pushes what changed in a chat-UI session: the (small) `meta` and
+/// `pending` permission requests, and the turns from index `from` on.
+#[tauri::command]
+pub fn bridge_ui_state(
+    hub: State<Hub>,
+    id: String,
+    meta: serde_json::Value,
+    pending: serde_json::Value,
+    offset: u64,
+    from: usize,
+    turns: Vec<serde_json::Value>,
+) {
+    let line = {
+        let mut all = hub.ui_state.lock().unwrap();
+        let st = all.entry(id.clone()).or_default();
+        st.meta = meta;
+        st.pending = pending;
+        st.offset = offset;
+        let from = from.min(st.turns.len());
+        apply_ui_tail(&mut st.turns, from, turns.clone());
+        ui_event(&id, st, from, &turns)
+    };
+    let _ = hub.ui_tx.send((id, line));
+}
+
+/// A chat-UI session ended: forget its state.
+/// The biggest file a phone may hand over.
+const MAX_UPLOAD: usize = 8 * 1024 * 1024;
+
+/// A file name that is safe to create: no folders, no hidden/odd characters.
+fn upload_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let clean: String = base
+        .chars()
+        .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') { c } else { '_' })
+        .collect();
+    let clean = clean.trim().trim_start_matches('.');
+    let clean: String = clean.chars().take(100).collect();
+    if clean.is_empty() { "file".into() } else { clean }
+}
+
+/// Phone uploads older than this are removed the next time one is saved.
+const UPLOAD_KEEP: std::time::Duration = std::time::Duration::from_secs(3 * 24 * 3600);
+
+/// Where phone uploads go. On unix a folder under the user's own `~/.playdown`
+/// (the bridge socket lives there too): the shared system temp folder is not
+/// safe on Linux, where `/tmp` is common to all users and its names guessable.
+fn uploads_root() -> Result<std::path::PathBuf, String> {
+    #[cfg(unix)]
+    {
+        let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+        Ok(std::path::Path::new(&home).join(".playdown").join("uploads"))
+    }
+    #[cfg(not(unix))]
+    {
+        // Per-user on Windows.
+        Ok(std::env::temp_dir().join("playdown-uploads"))
+    }
+}
+
+/// Make sure `path` is a real folder that only this user can use: created with
+/// mode 0700, and, when it already exists, refused unless it is a plain folder
+/// (not a symlink) owned by this user; loose permissions are tightened.
+#[cfg(unix)]
+fn ensure_private_dir(path: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    match std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    let md = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    // SAFETY: plain getter, no arguments.
+    if !md.is_dir() || md.uid() != unsafe { libc::geteuid() } {
+        return Err("the upload folder is not yours".into());
+    }
+    if md.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn ensure_private_dir(path: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|e| e.to_string())
+}
+
+/// Remove upload folders older than `keep` (they are this app's own, one per file).
+fn prune_uploads(root: &std::path::Path, keep: std::time::Duration) {
+    let Ok(rd) = std::fs::read_dir(root) else { return };
+    let now = std::time::SystemTime::now();
+    for e in rd.flatten() {
+        let old = e
+            .path()
+            .symlink_metadata()
+            .ok()
+            .filter(|m| m.is_dir())
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age > keep);
+        if old {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Save one upload under `root` in a fresh private folder; returns the path.
+/// The folder is created exclusively (never reused, never followed through a
+/// link) and the file is created exclusively too.
+fn save_upload_in(root: &std::path::Path, name: &str, bytes: &[u8]) -> Result<String, String> {
+    use std::io::Write;
+    ensure_private_dir(root)?;
+    prune_uploads(root, UPLOAD_KEEP);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = root.join(format!("{nanos:x}-{}", std::process::id()));
+    let mut db = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        db.mode(0o700);
+    }
+    db.create(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(upload_name(name));
+    let mut oo = std::fs::OpenOptions::new();
+    oo.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        oo.mode(0o600);
+    }
+    oo.open(&path)
+        .and_then(|mut f| f.write_all(bytes))
+        .map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// A phone attached a file to a chat message. Claude reads files from disk, so
+/// it is saved in a private per-user folder (a fresh one each) and the path goes
+/// into the message. Returns that path.
+#[tauri::command]
+pub async fn bridge_save_upload(name: String, data: String) -> Result<String, String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data.as_bytes())
+        .map_err(|_| "not valid base64".to_string())?;
+    if bytes.len() > MAX_UPLOAD {
+        return Err("file too large".into());
+    }
+    let root = uploads_root()?;
+    tokio::task::spawn_blocking(move || save_upload_in(&root, &name, &bytes))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// A phone asked for one attachment in full (it only has the thumbnail):
+/// the frontend answers with the picture, to phones watching that chat.
+#[tauri::command]
+pub fn bridge_ui_pic(hub: State<Hub>, id: String, k: String, n: u32, mime: String, data: String) {
+    let line = json!({ "ev": "ui_pic", "id": id, "k": k, "n": n, "mime": mime, "data": data }).to_string();
+    let _ = hub.ui_tx.send((id, line));
+}
+
+/// The answer to a phone's `ui_history`: past Claude sessions of the open
+/// folder (computed by the frontend), to companions that asked for chat UIs.
+#[tauri::command]
+pub fn bridge_ui_history(hub: State<Hub>, cwd: String, sessions: serde_json::Value) {
+    let line = json!({ "ev": "ui_history", "cwd": cwd, "sessions": sessions }).to_string();
+    let _ = hub.event_tx.send((true, line));
+}
+
+#[tauri::command]
+pub fn bridge_ui_drop(hub: State<Hub>, id: String) {
+    hub.ui_state.lock().unwrap().remove(&id);
+    hub.ui_watchers.lock().unwrap().remove(&id);
 }
 
 // Async so the body runs inside Tauri's tokio runtime —
@@ -311,6 +547,70 @@ impl Drop for Held {
     }
 }
 
+/// The chat-UI sessions one companion watches. Counted in the hub so the
+/// frontend builds updates only while someone looks; the drop guard releases
+/// them on every exit path (a phone losing signal included).
+struct UiAttach {
+    hub: Hub,
+    app: tauri::AppHandle,
+    ids: std::collections::HashSet<String>,
+}
+
+impl UiAttach {
+    fn attach(&mut self, id: &str) {
+        if self.ids.insert(id.to_string()) {
+            *self.hub.ui_watchers.lock().unwrap().entry(id.to_string()).or_insert(0) += 1;
+        }
+        // Every attach asks the frontend for a full update (this viewer is new).
+        let _ = self.app.emit("bridge://ui-attach", id);
+    }
+
+    fn detach(&mut self, id: &str) {
+        if self.ids.remove(id) {
+            self.release(id);
+        }
+    }
+
+    fn release(&self, id: &str) {
+        let last = {
+            let mut w = self.hub.ui_watchers.lock().unwrap();
+            match w.get_mut(id) {
+                Some(n) if *n > 1 => {
+                    *n -= 1;
+                    false
+                }
+                Some(_) => {
+                    w.remove(id);
+                    true
+                }
+                None => false,
+            }
+        };
+        if last {
+            let _ = self.app.emit("bridge://ui-detach", id);
+        }
+    }
+}
+
+impl Drop for UiAttach {
+    fn drop(&mut self) {
+        let ids: Vec<String> = self.ids.drain().collect();
+        for id in ids {
+            self.release(&id);
+        }
+    }
+}
+
+/// Requests from a phone to a chat-UI session. They are handed to the
+/// frontend, which owns the session (like `open` / `close`).
+/// Largest `ui_send` request: text plus base64 attachments.
+const MAX_UI_SEND: usize = 16 * 1024 * 1024;
+
+const UI_OPS: [&str; 10] = [
+    "ui_send", "ui_allow", "ui_deny", "ui_interrupt", "ui_mode", "ui_model", "ui_effort", "ui_open",
+    "ui_pic", "ui_history",
+];
+
 #[cfg(unix)]
 async fn serve_client(
     stream: tokio::net::UnixStream,
@@ -325,6 +625,10 @@ async fn serve_client(
     let mut lines = BufReader::new(read_half).lines();
     let mut output_rx = hub.output_tx.subscribe();
     let mut event_rx = hub.event_tx.subscribe();
+    let mut ui_rx = hub.ui_tx.subscribe();
+    // Set by `hello` (caps: ["claude-ui"]): older companions never see chat-UI sessions.
+    let mut caps_ui = false;
+    let mut watching = UiAttach { hub: hub.clone(), app: app.clone(), ids: Default::default() };
     let mut kick_rx = hub.kick_tx.subscribe();
     let b64 = base64::engine::general_purpose::STANDARD;
     let mut held = Held {
@@ -352,7 +656,7 @@ async fn serve_client(
         "app": "playdown", "version": env!("CARGO_PKG_VERSION"),
     });
     write.write_all(format!("{hello}\n").as_bytes()).await?;
-    let snapshot = sessions_event(&hub.sessions.lock().unwrap().clone());
+    let snapshot = sessions_event(&hub.sessions.lock().unwrap().clone(), false);
     write.write_all(format!("{snapshot}\n").as_bytes()).await?;
 
     loop {
@@ -366,11 +670,20 @@ async fn serve_client(
                 match req["op"].as_str().unwrap_or("") {
                     "hello" => {
                         // Greeted already; record whatever it tells us about itself.
-                        let mut cs = hub.clients.lock().unwrap();
-                        if let Some(c) = cs.get_mut(&client_id) {
-                            if let Some(n) = req["name"].as_str() { c.name = n.to_string(); }
-                            if let Some(v) = req["version"].as_str() { c.version = v.to_string(); }
-                            if let Some(p) = req["pid"].as_u64() { c.pid = Some(p as u32); }
+                        {
+                            let mut cs = hub.clients.lock().unwrap();
+                            if let Some(c) = cs.get_mut(&client_id) {
+                                if let Some(n) = req["name"].as_str() { c.name = n.to_string(); }
+                                if let Some(v) = req["version"].as_str() { c.version = v.to_string(); }
+                                if let Some(p) = req["pid"].as_u64() { c.pid = Some(p as u32); }
+                            }
+                        }
+                        let wants_ui = req["caps"].as_array().is_some_and(|a| a.iter().any(|c| c == "claude-ui"));
+                        if wants_ui && !caps_ui {
+                            caps_ui = true;
+                            // The first snapshot went out without chat-UI sessions.
+                            let ev = sessions_event(&hub.sessions.lock().unwrap().clone(), true);
+                            write.write_all(format!("{ev}\n").as_bytes()).await?;
                         }
                     }
                     "status" => {
@@ -382,7 +695,7 @@ async fn serve_client(
                         }
                     }
                     "sessions" => {
-                        let ev = sessions_event(&hub.sessions.lock().unwrap().clone());
+                        let ev = sessions_event(&hub.sessions.lock().unwrap().clone(), caps_ui);
                         write.write_all(format!("{ev}\n").as_bytes()).await?;
                     }
                     "attach" => {
@@ -433,6 +746,36 @@ async fn serve_client(
                             let _ = app.emit("bridge://close", id);
                         }
                     }
+                    // Chat-UI sessions (capability `claude-ui`): watch one, and
+                    // act on it. The frontend owns the session; see BRIDGE_PROTOCOL.md.
+                    "ui_attach" if caps_ui => {
+                        if let Some(id) = req["id"].as_str().filter(|i| i.len() <= 64) {
+                            watching.attach(id);
+                            let full = {
+                                let all = hub.ui_state.lock().unwrap();
+                                all.get(id).map(|st| ui_event(id, st, 0, &st.turns))
+                            };
+                            if let Some(ev) = full {
+                                write.write_all(format!("{ev}\n").as_bytes()).await?;
+                            }
+                        }
+                    }
+                    "ui_detach" if caps_ui => {
+                        if let Some(id) = req["id"].as_str() {
+                            watching.detach(id);
+                        }
+                    }
+                    op if caps_ui && UI_OPS.contains(&op) => {
+                        let has_id = req["id"].as_str().is_some_and(|i| !i.is_empty() && i.len() <= 64);
+                        // A message may carry photos and files; everything else is tiny.
+                        let cap = if op == "ui_send" { MAX_UI_SEND } else { 256 * 1024 };
+                        if (op == "ui_open" || op == "ui_history" || has_id) && line.len() <= cap {
+                            let _ = app.emit("bridge://ui", &req);
+                        }
+                    }
+                    // Chat-UI ops from a companion that did not ask for the
+                    // capability: ignored, as BRIDGE_PROTOCOL.md says.
+                    op if op.starts_with("ui_") && !caps_ui => {}
                     _ => {
                         write.write_all(b"{\"ev\":\"error\",\"msg\":\"unknown op\"}\n").await?;
                     }
@@ -450,8 +793,35 @@ async fn serve_client(
             }
             ev = event_rx.recv() => {
                 match ev {
-                    Ok(line) => write.write_all(format!("{line}\n").as_bytes()).await?,
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    // The list with chat-UI sessions goes only to companions that asked.
+                    Ok((with_ui, line)) => {
+                        if with_ui == caps_ui {
+                            write.write_all(format!("{line}\n").as_bytes()).await?;
+                        }
+                    }
+                    // Missed updates: send the current list again.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let ev = sessions_event(&hub.sessions.lock().unwrap().clone(), caps_ui);
+                        write.write_all(format!("{ev}\n").as_bytes()).await?;
+                    }
+                    Err(_) => break,
+                }
+            }
+            ui = ui_rx.recv() => {
+                match ui {
+                    Ok((id, line)) => {
+                        if watching.ids.contains(&id) {
+                            write.write_all(format!("{line}\n").as_bytes()).await?;
+                        }
+                    }
+                    // A `ui` event carries only the turns from some index on, so
+                    // a missed one would leave the phone's chat wrong for good:
+                    // send every watched chat again in full.
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        for ev in ui_resync(&hub.ui_state, &watching.ids) {
+                            write.write_all(format!("{ev}\n").as_bytes()).await?;
+                        }
+                    }
                     Err(_) => break,
                 }
             }
@@ -509,11 +879,146 @@ mod tests {
         assert!(!out.contains("1000"));
     }
 
+    fn sess(id: &str, kind: Option<&str>) -> SessionInfo {
+        SessionInfo {
+            id: id.into(),
+            label: "zsh".into(),
+            title: None,
+            custom: None,
+            status: "idle".into(),
+            kind: kind.map(String::from),
+        }
+    }
+
+    #[test]
+    fn chat_ui_sessions_only_reach_companions_that_ask() {
+        let all = [sess("t1", None), sess("u1", Some("claude-ui"))];
+        let old: serde_json::Value = serde_json::from_str(&sessions_event(&all, false)).unwrap();
+        let new: serde_json::Value = serde_json::from_str(&sessions_event(&all, true)).unwrap();
+        assert_eq!(old["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(old["sessions"][0]["id"], "t1");
+        assert!(old["sessions"][0].get("kind").is_none(), "terminals carry no kind (unchanged for old companions)");
+        assert_eq!(new["sessions"].as_array().unwrap().len(), 2);
+        assert_eq!(new["sessions"][1]["kind"], "claude-ui");
+    }
+
+    #[test]
+    fn ui_tail_replaces_from_the_first_changed_turn() {
+        let mut t = vec![json!("a"), json!("b"), json!("c")];
+        apply_ui_tail(&mut t, 2, vec![json!("c2"), json!("d")]);
+        assert_eq!(t, vec![json!("a"), json!("b"), json!("c2"), json!("d")]);
+        // `from` past the end (the hub restarted and lost state) appends, never panics.
+        apply_ui_tail(&mut t, 99, vec![json!("e")]);
+        assert_eq!(t.len(), 5);
+        // `from` 0 is a full replace.
+        apply_ui_tail(&mut t, 0, vec![json!("only")]);
+        assert_eq!(t, vec![json!("only")]);
+    }
+
+    #[test]
+    fn upload_names_cannot_escape_or_hide() {
+        assert_eq!(upload_name("../../etc/passwd"), "passwd");
+        assert_eq!(upload_name("C:\\Users\\me\\report final.pdf"), "report final.pdf");
+        assert_eq!(upload_name(".bashrc"), "bashrc");
+        assert_eq!(upload_name("a\u{0}b$(x).txt"), "a_b__x_.txt");
+        assert_eq!(upload_name("///"), "file");
+        assert_eq!(upload_name(&"x".repeat(300)).len(), 100);
+    }
+
     #[test]
     fn default_states_not_emitted() {
         let mut m = std::collections::BTreeMap::new();
         scan_modes(b"\x1b[?25h\x1b[?1000h\x1b[?1000l", &mut m);
         let out = String::from_utf8(mode_restore(&m)).unwrap();
         assert!(out.is_empty(), "back-to-default modes must emit nothing, got {out:?}");
+    }
+
+    #[test]
+    fn a_missed_update_is_replaced_by_the_whole_chat() {
+        let mut all = HashMap::new();
+        let st = UiState {
+            turns: vec![json!({"k": 1}), json!({"k": 2}), json!({"k": 3})],
+            offset: 7,
+            ..Default::default()
+        };
+        all.insert("a".to_string(), st);
+        all.insert("other".to_string(), UiState::default());
+        let all = Mutex::new(all);
+        let watched: std::collections::HashSet<String> =
+            ["a".to_string(), "gone".to_string()].into_iter().collect();
+        let evs = ui_resync(&all, &watched);
+        assert_eq!(evs.len(), 1, "only watched chats that have state");
+        let v: serde_json::Value = serde_json::from_str(&evs[0]).unwrap();
+        assert_eq!(v["id"], "a");
+        assert_eq!(v["from"], 0, "must replace everything, not patch");
+        assert_eq!(v["turns"].as_array().unwrap().len(), 3);
+        assert_eq!(v["offset"], 7);
+    }
+
+    #[cfg(unix)]
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("pd-up-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uploads_are_private_and_exclusive() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = scratch("save");
+        let root = base.join("uploads");
+        let p = save_upload_in(&root, "../../evil name.txt", b"hi").unwrap();
+        let path = std::path::Path::new(&p);
+        assert!(path.starts_with(&root));
+        assert_eq!(std::fs::read(path).unwrap(), b"hi");
+        let mode = |q: &std::path::Path| std::fs::metadata(q).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+        assert_eq!(mode(path), 0o600);
+        // Two uploads never share a folder.
+        let q = save_upload_in(&root, "evil name.txt", b"x").unwrap();
+        assert_ne!(path.parent(), std::path::Path::new(&q).parent());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// A pre-made folder that another user (or an attacker) controls is not used.
+    #[cfg(unix)]
+    #[test]
+    fn a_foreign_or_linked_upload_root_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = scratch("root");
+        // Loose permissions on our own folder are tightened, not trusted.
+        let loose = base.join("loose");
+        std::fs::create_dir(&loose).unwrap();
+        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o777)).unwrap();
+        ensure_private_dir(&loose).unwrap();
+        assert_eq!(std::fs::metadata(&loose).unwrap().permissions().mode() & 0o777, 0o700);
+        // A symlink in its place (pointing at someone else's folder) is refused.
+        let target = base.join("target");
+        std::fs::create_dir(&target).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(ensure_private_dir(&link).is_err());
+        assert!(save_upload_in(&link, "a.txt", b"x").is_err());
+        assert!(std::fs::read_dir(&target).unwrap().next().is_none(), "wrote through the link");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn old_uploads_are_pruned() {
+        let base = scratch("prune");
+        let old = base.join("old");
+        let fresh = base.join("fresh");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::create_dir(&fresh).unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
+        std::fs::File::open(&old).unwrap().set_modified(long_ago).unwrap();
+        prune_uploads(&base, UPLOAD_KEEP);
+        assert!(!old.exists());
+        assert!(fresh.exists());
+        std::fs::remove_dir_all(&base).ok();
     }
 }

@@ -1,0 +1,225 @@
+<script lang="ts">
+  import type { ClaudeUiSession } from "./session.svelte";
+  import { PERMISSION_MODES, modeLabel } from "./protocol";
+  import { fmtTokens, prettyModel } from "./tools";
+  import { fuzzyScore } from "../fuzzy";
+  import { workspace } from "../stores/workspace.svelte";
+  import ModelMenu from "./ModelMenu.svelte";
+  import ModeMenu from "./ModeMenu.svelte";
+
+  let { session }: { session: ClaudeUiSession } = $props();
+
+  let text = $state("");
+  let images = $state<{ mediaType: string; data: string; name: string }[]>([]);
+  let ta: HTMLTextAreaElement;
+  let sel = $state(0);
+  let caret = $state(0);
+
+  export function focus() {
+    ta?.focus();
+  }
+
+  /** Text handed to the active session (voice, annotations, skills). */
+  export function insert(t: string) {
+    const at = ta ? ta.selectionStart : text.length;
+    text = text.slice(0, at) + t + text.slice(at);
+    queueMicrotask(() => {
+      ta?.focus();
+      ta?.setSelectionRange(at + t.length, at + t.length);
+      caret = at + t.length;
+      grow();
+    });
+  }
+
+  const chat = $derived(session.chat);
+  const busy = $derived(chat.busy || session.starting);
+
+  // ---- "/" commands and "@" files ------------------------------------------
+  type Item = { label: string; hint?: string; insert: string };
+  const menu = $derived.by((): { kind: "slash" | "file"; from: number; items: Item[] } | null => {
+    const before = text.slice(0, caret);
+    const slash = /^\/(\S*)$/.exec(before);
+    if (slash) {
+      const q = slash[1].toLowerCase();
+      const items = chat.commands
+        .map((c) => ({ c, s: q ? fuzzyScore(q, c.name.toLowerCase()) : 0 }))
+        .filter((x) => x.s >= 0)
+        .sort((a, b) => a.s - b.s)
+        .slice(0, 50)
+        .map(({ c }) => ({ label: `/${c.name}`, hint: c.argumentHint || c.description, insert: `/${c.name} ` }));
+      return { kind: "slash", from: 0, items };
+    }
+    const at = /(^|\s)@([^\s@]*)$/.exec(before);
+    if (at) {
+      const q = at[2].toLowerCase();
+      const items = workspace.files
+        .map((f) => ({ f, s: q ? fuzzyScore(q, f.rel.toLowerCase()) : 0 }))
+        .filter((x) => x.s >= 0)
+        .sort((a, b) => a.s - b.s)
+        .slice(0, 50)
+        .map(({ f }) => ({ label: f.rel, insert: `@${f.rel} ` }));
+      return { kind: "file", from: before.length - at[2].length - 1, items };
+    }
+    return null;
+  });
+
+  $effect(() => {
+    if (menu && sel >= menu.items.length) sel = 0;
+  });
+
+  // The process lists its slash commands when it starts: start it on "/".
+  $effect(() => {
+    if (menu?.kind === "slash" && !session.running) session.warm();
+  });
+
+  function choose(it: Item) {
+    if (!menu) return;
+    text = text.slice(0, menu.from) + it.insert + text.slice(caret);
+    const at = menu.from + it.insert.length;
+    queueMicrotask(() => {
+      ta.focus();
+      ta.setSelectionRange(at, at);
+      caret = at;
+      grow();
+    });
+  }
+
+  // ---- sending -------------------------------------------------------------
+  function send() {
+    if (busy || (!text.trim() && !images.length)) return;
+    void session.send(text, images.map(({ mediaType, data }) => ({ mediaType, data })));
+    text = "";
+    images = [];
+    caret = 0;
+    queueMicrotask(grow);
+  }
+
+  let modeOpen = $state(false);
+  /** Shift+Tab: next mode. From Bypass (not in the cycle) it goes back to Manual. */
+  function cycleMode() {
+    const cur = PERMISSION_MODES.indexOf(chat.permissionMode as (typeof PERMISSION_MODES)[number]);
+    void session.setMode(PERMISSION_MODES[(cur + 1) % PERMISSION_MODES.length]);
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (menu?.items.length) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const n = menu.items.length;
+        sel = (sel + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+        return;
+      }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.isComposing) {
+        e.preventDefault();
+        choose(menu.items[sel]);
+        return;
+      }
+    }
+    if (e.key === "Tab" && e.shiftKey) {
+      e.preventDefault();
+      cycleMode();
+    } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      send();
+    } else if (e.key === "Escape" && busy) {
+      e.preventDefault();
+      void session.interrupt();
+    }
+  }
+
+  function grow() {
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = `${Math.min(ta.scrollHeight, 240)}px`;
+  }
+
+  function onPaste(e: ClipboardEvent) {
+    for (const item of e.clipboardData?.items ?? []) {
+      if (!item.type.startsWith("image/")) continue;
+      const file = item.getAsFile();
+      if (!file) continue;
+      e.preventDefault();
+      const r = new FileReader();
+      r.onload = () => {
+        const url = String(r.result);
+        images = [...images, { mediaType: item.type, data: url.slice(url.indexOf(",") + 1), name: file.name || "image" }];
+      };
+      r.readAsDataURL(file);
+    }
+  }
+
+  // ---- model -----------------------------------------------------------------
+  let modelOpen = $state(false);
+  const modelName = $derived.by(() => {
+    const want = session.wantModel;
+    const info = want ? chat.models.find((m) => m.value === want) : null;
+    const base = info ? info.description.split(" · ")[0] : want ? prettyModel(want) : prettyModel(chat.model);
+    const bits = [chat.effort, chat.ultracode ? "ultracode" : null].filter(Boolean);
+    return bits.length ? `${base} · ${bits.join(" · ")}` : base;
+  });
+  function toggleModel() {
+    modeOpen = false;
+    modelOpen = !modelOpen;
+    if (modelOpen) session.warm(); // free: fetches the model list, sends nothing
+  }
+</script>
+
+<div class="cu-composer" class:busy class:bypass={chat.permissionMode === "bypassPermissions"}>
+  {#if modeOpen}<ModeMenu {session} onclose={() => { modeOpen = false; ta?.focus(); }} />{/if}
+  {#if modelOpen}<ModelMenu {session} onclose={() => { modelOpen = false; ta?.focus(); }} />{/if}
+  {#if menu && menu.items.length}
+    <ul class="cu-menu" role="listbox">
+      {#each menu.items as it, n (it.label)}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <li class:sel={n === sel} role="option" aria-selected={n === sel} onmousedown={(e) => { e.preventDefault(); choose(it); }} onmouseenter={() => (sel = n)}>
+          <span class="cu-menu-label">{it.label}</span>
+          {#if it.hint}<span class="cu-menu-hint">{it.hint}</span>{/if}
+        </li>
+      {/each}
+    </ul>
+  {:else if menu?.kind === "slash" && !chat.commands.length}
+    <ul class="cu-menu"><li class="cu-faint">{session.starting ? "Loading commands…" : "No commands"}</li></ul>
+  {/if}
+
+  {#if images.length}
+    <div class="cu-imgs">
+      {#each images as im, n (n)}
+        <span class="cu-chip">🖼 {im.name}<button class="cu-chip-x" onclick={() => (images = images.filter((_, k) => k !== n))} aria-label="Remove image">×</button></span>
+      {/each}
+    </div>
+  {/if}
+
+  <textarea
+    bind:this={ta}
+    bind:value={text}
+    rows="1"
+    placeholder={busy ? "Claude is working… (Esc to stop)" : "Ask Claude… ( / commands, @ files, Shift+Enter new line)"}
+    spellcheck="false"
+    onkeydown={onKey}
+    oninput={() => { caret = ta.selectionStart; grow(); }}
+    onclick={() => (caret = ta.selectionStart)}
+    onkeyup={(e) => { if (e.key.startsWith("Arrow") && !menu) caret = ta.selectionStart; }}
+    onpaste={onPaste}
+  ></textarea>
+
+  <div class="cu-bar">
+    <button
+      class="cu-pill"
+      class:open={modeOpen}
+      class:danger={chat.permissionMode === "bypassPermissions"}
+      title="Permission mode (Shift+Tab to switch)"
+      aria-haspopup="dialog"
+      aria-expanded={modeOpen}
+      onclick={() => { modelOpen = false; modeOpen = !modeOpen; }}
+    >{modeLabel(chat.permissionMode)}</button>
+    <button class="cu-pill" class:open={modelOpen} title="Model and effort" aria-haspopup="dialog" aria-expanded={modelOpen} onclick={toggleModel}>{modelName}</button>
+    <span class="cu-spacer"></span>
+    {#if chat.contextTokens}<span class="cu-meta" title="Tokens in context">{fmtTokens(chat.contextTokens)} tokens</span>{/if}
+    {#if chat.costUsd}<span class="cu-meta" title="Cost of this run">${chat.costUsd.toFixed(2)}</span>{/if}
+    {#if busy}
+      <button class="cu-send stop" title="Stop (Esc)" onclick={() => session.interrupt()} aria-label="Stop">■</button>
+    {:else}
+      <button class="cu-send" title="Send (Enter)" disabled={!text.trim() && !images.length} onclick={send} aria-label="Send">↑</button>
+    {/if}
+  </div>
+</div>

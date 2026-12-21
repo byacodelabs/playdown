@@ -54,7 +54,9 @@ class Workspace {
     this.rootName = path.split(/[/\\]/).filter(Boolean).pop() ?? path;
     this.truncated = false;
     try {
-      this.tree = (await listTree(path)).nodes;
+      const t = await listTree(path);
+      this.tree = t.nodes;
+      this.truncated = t.truncated;
       await settings.setLastFolder(path);
       void settings.addRecentFolder(path);
       void watchDir(path).catch(() => {}); // auto-reload open files on external edits
