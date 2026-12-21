@@ -13,6 +13,7 @@ mod remote;
 mod server_fs;
 mod servers;
 mod skills;
+mod term_claude;
 mod terminal;
 mod procs;
 mod quota;
@@ -818,6 +819,8 @@ pub fn run() {
             terminal::term_write,
             terminal::term_resize,
             terminal::term_close,
+            term_claude::term_claude,
+            term_claude::term_claude_take,
             claude_session::claude_open,
             claude_session::claude_send,
             claude_session::claude_close,

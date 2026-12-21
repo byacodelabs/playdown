@@ -67,6 +67,16 @@ impl TerminalState {
         }
     }
 
+    /// Pid of a local terminal's shell (None for a server terminal or one
+    /// that is closed).
+    pub fn shell_pid(&self, id: &str) -> Option<i32> {
+        let map = self.0.lock().unwrap();
+        match &map.get(id)?.kind {
+            Kind::Local { child, .. } => child.process_id().and_then(|p| i32::try_from(p).ok()),
+            Kind::Remote(_) => None,
+        }
+    }
+
     /// End a session: kill the local shell, or hang it up on the server.
     fn end(id: &str, s: Session) {
         match s.kind {
@@ -317,13 +327,21 @@ pub fn term_close(
     hub: State<crate::bridge::Hub>,
     id: String,
 ) -> Result<(), String> {
-    let s = state.0.lock().unwrap().remove(&id);
-    if let Some(s) = s {
-        TerminalState::end(&id, s);
-    }
-    crate::bridge::drop_session(&hub, &id);
-    crate::meter_bridge::forget(&id);
+    close_session(&state, &hub, &id);
     Ok(())
+}
+
+/// Close a session (a late second close is harmless) and drop what the
+/// remote bridge and the meters keep for it. False when it was not open.
+pub fn close_session(state: &TerminalState, hub: &crate::bridge::Hub, id: &str) -> bool {
+    let s = state.0.lock().unwrap().remove(id);
+    let was_open = s.is_some();
+    if let Some(s) = s {
+        TerminalState::end(id, s);
+    }
+    crate::bridge::drop_session(hub, id);
+    crate::meter_bridge::forget(id);
+    was_open
 }
 
 #[cfg(test)]
