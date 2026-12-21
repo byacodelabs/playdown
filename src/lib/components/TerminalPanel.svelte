@@ -6,6 +6,9 @@
   import { ui } from "../stores/ui.svelte";
   import { shortHost } from "../stores/servers.svelte";
   import TerminalView from "./TerminalView.svelte";
+  import ClaudeView from "../claude-ui/ClaudeView.svelte";
+  import { claudeUi } from "../claude-ui/store.svelte";
+  import { copyText } from "../tauri/clipboard";
 
   function promptRename(id: string, current: string) {
     ui.showPrompt({
@@ -21,6 +24,36 @@
   }
 
   let { hidden = false }: { hidden?: boolean } = $props();
+
+  // ＋: a terminal, or a Claude session (chat UI / terminal), or a past one.
+  function newMenu(e: MouseEvent) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const items = [
+      { label: "New terminal  ⌘T", action: () => terminal.create() },
+      { label: "New Claude session (chat UI)", action: () => void claudeUi.open(), separator: true },
+      { label: "New Claude session (terminal)", action: () => terminal.create(settings.agentCommand || "claude") },
+      { label: "Resume Claude session…", action: () => (claudeUi.pickerOpen = true), separator: true },
+    ];
+    ui.showMenu(Math.max(8, r.right - 240), r.bottom + 4, items);
+  }
+
+  // Right-click on a chat-UI row.
+  function rowMenu(e: MouseEvent, s: import("../stores/terminal.svelte").TermSession) {
+    if (s.kind !== "claude-ui") return;
+    e.preventDefault();
+    const cs = claudeUi.get(s.id);
+    const sid = cs?.sessionId;
+    ui.showMenu(e.clientX, e.clientY, [
+      { label: "Rename…", action: () => promptRename(s.id, terminal.displayName(s)) },
+      {
+        label: cs?.canHandOff ? "Show as terminal" : "Show as terminal (when Claude is idle)",
+        action: () => void claudeUi.handOff(s.id),
+        separator: true,
+      },
+      ...(sid ? [{ label: "Copy session id", action: () => void copyText(sid) }] : []),
+      { label: "Kill", action: () => terminal.close(s.id), danger: true, separator: true },
+    ]);
+  }
 
   onMount(async () => {
     try {
@@ -105,6 +138,7 @@
     title="{i + 1}: {terminal.displayName(s)}{s.server ? ` on ${s.server}` : ""} — {s.status} (double-click to rename)"
     onclick={() => terminal.setActive(s.id)}
     ondblclick={() => promptRename(s.id, terminal.displayName(s))}
+    oncontextmenu={(e) => rowMenu(e, s)}
   >
     {#if s.status === "working"}
       <svg class="tt-spin" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
@@ -114,6 +148,7 @@
       <span class="tt-dot {s.status}"></span>
     {/if}
     {#if s.server}<span class="tt-host">{shortHost(s.server)}</span>{/if}
+    {#if s.kind === "claude-ui"}<span class="tt-kind" title="Claude chat UI">UI</span>{/if}
     <span class="tt-name">{i + 1}: {terminal.displayName(s)}</span>
     {#if s.lastExit}<span class="tt-exit" title="The last command exited with code {s.lastExit}">x{s.lastExit}</span>{/if}
     <span
@@ -160,7 +195,7 @@
       </svg>
     </button>
   {/if}
-  <button class="icon-btn" title="New terminal (⌘T)" onclick={() => terminal.create()} aria-label="New terminal">
+  <button class="icon-btn" title="New terminal or Claude session" onclick={newMenu} aria-label="New terminal or Claude session">
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <path d="M5 12h14" /><path d="M12 5v14" />
     </svg>
@@ -213,12 +248,16 @@
     <!-- Persistent stage — kept mounted across dock toggles so PTYs survive. -->
     <div class="terminal-stage" bind:this={stage}>
       {#each terminal.sessions as s (s.id)}
-        <TerminalView
-          id={s.id}
-          visible={terminal.isVisible(s.id)}
-          focused={s.id === terminal.activeId}
-          layout={paneLayout(s.id)}
-        />
+        {#if s.kind === "claude-ui"}
+          <ClaudeView id={s.id} visible={terminal.isVisible(s.id)} focused={s.id === terminal.activeId} />
+        {:else}
+          <TerminalView
+            id={s.id}
+            visible={terminal.isVisible(s.id)}
+            focused={s.id === terminal.activeId}
+            layout={paneLayout(s.id)}
+          />
+        {/if}
       {/each}
       {#if terminal.splitIds}
         <button

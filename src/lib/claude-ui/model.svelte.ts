@@ -1,0 +1,478 @@
+// Turns stream-json lines (live) and transcript rows (history) into what the
+// chat shows: turns of a user prompt followed by rows (text, thinking, tool
+// calls, notices). Tool results attach to their tool call by id; a subagent's
+// own work nests under its Agent card via parent_tool_use_id.
+
+import { resultText, type ContentBlock, type Json, type Line } from "./protocol";
+
+export interface TextRow { kind: "text"; key: string; text: string; streaming: boolean }
+export interface ThinkingRow { kind: "thinking"; key: string; text: string; streaming: boolean; startedAt: number; ms?: number }
+export interface ModelInfo {
+  value: string;
+  displayName: string;
+  description: string;
+  resolvedModel?: string;
+  supportedEffortLevels?: string[];
+}
+export interface NoticeRow { kind: "notice"; key: string; text: string; level: "info" | "warn" | "error" }
+export interface CompactRow { kind: "compact"; key: string; summary?: string }
+export interface ToolRow {
+  kind: "tool";
+  key: string;
+  id: string;
+  name: string;
+  input: Json;
+  /** Streaming input JSON, until the block completes. */
+  partial: string;
+  result?: string;
+  isError?: boolean;
+  /** The CLI's structured result (stdout/stderr, structuredPatch, …). */
+  meta?: Json;
+  done: boolean;
+  startedAt: number;
+  /** Rows of a subagent working under this tool call. */
+  children: Row[];
+  /** Subagent rows were fetched from its transcript (history). */
+  childrenLoaded?: boolean;
+  /** Background task state (task_* system events). */
+  bg?: { status: string; summary?: string };
+}
+export type Row = TextRow | ThinkingRow | NoticeRow | CompactRow | ToolRow;
+
+export interface Turn {
+  key: string;
+  user?: { text: string; images?: number; command?: string };
+  rows: Row[];
+  done: boolean;
+  result?: { costUsd?: number; durationMs?: number; isError?: boolean };
+}
+
+let keySeq = 0;
+const nextKey = () => `k${++keySeq}`;
+
+/** Text blocks of a user message, joined. */
+function userText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((b: any) => b?.type === "text")
+    .map((b: any) => b.text ?? "")
+    .join("\n");
+}
+
+function tag(text: string, name: string): string | undefined {
+  const m = text.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`));
+  return m ? m[1].trim() : undefined;
+}
+
+export class ChatModel {
+  turns = $state<Turn[]>([]);
+  sessionId = $state<string | null>(null);
+  model = $state<string | null>(null);
+  permissionMode = $state<string>("default");
+  commands = $state<{ name: string; description?: string; argumentHint?: string }[]>([]);
+  /** Models the CLI offers (from its initialize reply). */
+  models = $state<ModelInfo[]>([]);
+  /** Effort level / Ultracode as last set from the picker (null = the model's default). */
+  effort = $state<string | null>(null);
+  ultracode = $state(false);
+  /** The user pressed stop: the turn's "error" result is expected, not a failure. */
+  stopRequested = false;
+  /** A turn is in progress (prompt sent, no result yet). */
+  busy = $state(false);
+  /** Tokens in context after the last top-level reply. */
+  contextTokens = $state(0);
+  costUsd = $state(0);
+  /** The transcript started before what was loaded. */
+  truncated = $state(false);
+
+  private tools = new Map<string, ToolRow>();
+  private stream = new Map<string, Row>();
+  private finalized = new Map<string, number>();
+  private streamMsg: string | null = null;
+
+  // ---- helpers -------------------------------------------------------------
+
+  private push<T extends Row>(list: Row[], row: T): T {
+    list.push(row);
+    return list[list.length - 1] as T;
+  }
+
+  private lastTurn(): Turn {
+    if (!this.turns.length) this.turns.push({ key: nextKey(), rows: [], done: false });
+    return this.turns[this.turns.length - 1];
+  }
+
+  /** Where rows of this line go: under a parent tool call, or the turn. */
+  private target(parent?: string | null): Row[] {
+    if (parent) {
+      const t = this.tools.get(parent);
+      if (t) return t.children;
+    }
+    return this.lastTurn().rows;
+  }
+
+  private notice(text: string, level: NoticeRow["level"] = "info", parent?: string | null) {
+    if (!text.trim()) return;
+    this.push(this.target(parent), { kind: "notice", key: nextKey(), text, level });
+  }
+
+  private newTool(b: ContentBlock, list: Row[], streaming: boolean): ToolRow {
+    const row = this.push(list, {
+      kind: "tool",
+      key: nextKey(),
+      id: b.id ?? nextKey(),
+      name: b.name ?? "Tool",
+      input: (b.input as Json) ?? {},
+      partial: "",
+      done: false,
+      startedAt: Date.now(),
+      children: [],
+    } satisfies ToolRow);
+    if (!streaming) row.partial = "";
+    this.tools.set(row.id, row);
+    return row;
+  }
+
+  /** A full content block arrived (live or history): add or finish its row. */
+  private block(b: ContentBlock, list: Row[], existing?: Row, extra?: Json) {
+    if (b.type === "text") {
+      if (existing?.kind === "text") {
+        existing.text = b.text ?? existing.text;
+        existing.streaming = false;
+      } else if ((b.text ?? "").trim()) {
+        this.push(list, { kind: "text", key: nextKey(), text: b.text ?? "", streaming: false });
+      }
+    } else if (b.type === "thinking" || b.type === "redacted_thinking") {
+      if (existing?.kind === "thinking") {
+        if (b.thinking) existing.text = b.thinking;
+        existing.streaming = false;
+        existing.ms ??= Date.now() - existing.startedAt;
+      } else {
+        this.push(list, {
+          kind: "thinking",
+          key: nextKey(),
+          text: b.thinking ?? "",
+          streaming: false,
+          startedAt: 0,
+          ms: typeof extra?.thinkingDurationMs === "number" ? extra.thinkingDurationMs : undefined,
+        });
+      }
+    } else if (b.type === "tool_use" || b.type === "server_tool_use" || b.type === "mcp_tool_use") {
+      if (existing?.kind === "tool") {
+        existing.input = (b.input as Json) ?? existing.input;
+        existing.partial = "";
+      } else {
+        this.newTool(b, list, false);
+      }
+    }
+  }
+
+  private attachResult(b: ContentBlock, meta?: Json) {
+    const t = b.tool_use_id ? this.tools.get(b.tool_use_id) : undefined;
+    if (!t) return;
+    t.result = resultText(b.content);
+    t.isError = !!b.is_error;
+    if (meta && typeof meta === "object") t.meta = meta;
+    t.done = true;
+  }
+
+  /** End the turn: anything still marked running was cut off. */
+  private settle() {
+    for (const t of this.tools.values()) if (!t.done) t.done = true;
+    for (const r of this.stream.values()) {
+      if (r.kind === "text" || r.kind === "thinking") r.streaming = false;
+    }
+    this.stream.clear();
+  }
+
+  // ---- live ----------------------------------------------------------------
+
+  addUser(text: string, images = 0) {
+    // "/model x" is a command, not a message: it must not look like one of ours.
+    const name = /^\/([\w:-]+)(\s|$)/.exec(text)?.[1];
+    const command = name && (!this.commands.length || this.commands.some((c) => c.name === name)) ? `/${name}` : undefined;
+    this.stopRequested = false;
+    this.turns.push({ key: nextKey(), user: { text, images, command }, rows: [], done: false });
+    this.busy = true;
+  }
+
+  ingest(line: Line) {
+    switch (line.type) {
+      case "system": return this.system(line);
+      case "stream_event": return this.streamEvent(line);
+      case "assistant": return this.assistant(line, true);
+      case "user": return this.user(line, true);
+      case "result": return this.result(line);
+    }
+  }
+
+  private system(line: Line) {
+    const st = line.subtype;
+    if (st === "init") {
+      this.sessionId = line.session_id ?? this.sessionId;
+      this.model = line.model ?? this.model;
+      if (typeof line.permissionMode === "string") this.permissionMode = line.permissionMode;
+      return;
+    }
+    if (st === "compact_boundary") {
+      this.push(this.lastTurn().rows, { kind: "compact", key: nextKey() });
+      return;
+    }
+    if (st === "task_started" || st === "task_progress" || st === "task_updated" || st === "task_notification") {
+      const tid = line.tool_use_id ?? line.toolUseId;
+      const t = tid ? this.tools.get(tid) : undefined;
+      const summary = line.summary ?? line.description ?? line.message;
+      if (t) {
+        t.bg = { status: line.status ?? st.replace("task_", ""), summary: typeof summary === "string" ? summary : t.bg?.summary };
+      } else if (st === "task_notification" && typeof summary === "string") {
+        this.notice(summary, line.status === "failed" ? "warn" : "info");
+      }
+      return;
+    }
+    if (st === "informational") {
+      if (line.tag === "hook_no_verdict") return;
+      const lvl = line.level === "error" ? "error" : line.level === "warning" ? "warn" : "info";
+      // "[ede_diagnostic] ..." is the CLI's own debug line (shown after a stop); not for people.
+      if (typeof line.content === "string" && !line.content.startsWith("[ede_diagnostic]")) {
+        this.notice(line.content, lvl, line.parent_tool_use_id);
+      }
+      return;
+    }
+    if (st === "api_error" || st === "api_retry") {
+      const msg = line.error?.message ?? line.message ?? line.content ?? "API error";
+      this.notice(typeof msg === "string" ? msg : "API error", st === "api_retry" ? "warn" : "error");
+      return;
+    }
+    if (st === "permission_denied" && typeof line.content === "string") {
+      this.notice(line.content, "warn", line.parent_tool_use_id);
+    }
+  }
+
+  private streamEvent(line: Line) {
+    if (line.parent_tool_use_id) return; // subagents show their final messages
+    const ev = line.event ?? {};
+    const list = this.lastTurn().rows;
+    switch (ev.type) {
+      case "message_start":
+        this.streamMsg = ev.message?.id ?? null;
+        return;
+      case "content_block_start": {
+        if (!this.streamMsg) return;
+        const key = `${this.streamMsg}:${ev.index}`;
+        const b = ev.content_block ?? {};
+        let row: Row | undefined;
+        if (b.type === "text") {
+          row = this.push(list, { kind: "text", key: nextKey(), text: b.text ?? "", streaming: true });
+        } else if (b.type === "thinking" || b.type === "redacted_thinking") {
+          row = this.push(list, { kind: "thinking", key: nextKey(), text: "", streaming: true, startedAt: Date.now() });
+        } else if (b.type === "tool_use" || b.type === "server_tool_use" || b.type === "mcp_tool_use") {
+          row = this.newTool({ ...b, input: {} }, list, true);
+        }
+        if (row) this.stream.set(key, row);
+        return;
+      }
+      case "content_block_delta": {
+        const row = this.streamMsg ? this.stream.get(`${this.streamMsg}:${ev.index}`) : undefined;
+        const d = ev.delta ?? {};
+        if (!row) return;
+        if (d.type === "text_delta" && row.kind === "text") row.text += d.text ?? "";
+        else if (d.type === "thinking_delta" && row.kind === "thinking") row.text += d.thinking ?? "";
+        else if (d.type === "input_json_delta" && row.kind === "tool") row.partial += d.partial_json ?? "";
+        return;
+      }
+      case "content_block_stop": {
+        const row = this.streamMsg ? this.stream.get(`${this.streamMsg}:${ev.index}`) : undefined;
+        if (row?.kind === "thinking") {
+          row.streaming = false;
+          row.ms = Date.now() - row.startedAt;
+        } else if (row?.kind === "text") {
+          row.streaming = false;
+        } else if (row?.kind === "tool" && row.partial) {
+          try {
+            row.input = JSON.parse(row.partial);
+            row.partial = "";
+          } catch {
+            /* the final assistant message brings the input */
+          }
+        }
+        return;
+      }
+    }
+  }
+
+  private assistant(line: Line, live: boolean) {
+    const msg = line.message ?? {};
+    const parent = line.parent_tool_use_id ?? null;
+    const list = this.target(parent);
+    const blocks = Array.isArray(msg.content) ? msg.content : [];
+    for (const b of blocks) {
+      let existing: Row | undefined;
+      if (live && !parent && msg.id) {
+        const n = this.finalized.get(msg.id) ?? 0;
+        this.finalized.set(msg.id, n + 1);
+        existing = this.stream.get(`${msg.id}:${n}`);
+        // A text block can arrive after a thinking block that never streamed:
+        // only reuse a streamed row of the same kind.
+        const want = b.type === "text" ? "text" : b.type?.includes("thinking") ? "thinking" : "tool";
+        if (existing && existing.kind !== want) existing = undefined;
+      }
+      this.block(b, list, existing, line);
+    }
+    if (!parent && msg.usage) {
+      const u = msg.usage;
+      const ctx = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.output_tokens ?? 0);
+      if (ctx > 0) this.contextTokens = ctx;
+    }
+    if (!parent && msg.model && msg.model !== "<synthetic>") this.model = msg.model; // <synthetic>: a reply the CLI made itself
+  }
+
+  private user(line: Line, live: boolean) {
+    const content = line.message?.content;
+    const meta = line.tool_use_result ?? line.toolUseResult;
+    if (Array.isArray(content) && content.some((b: any) => b?.type === "tool_result")) {
+      for (const b of content as ContentBlock[]) if (b.type === "tool_result") this.attachResult(b, meta);
+      return;
+    }
+    const text = userText(content);
+    if (line.isCompactSummary) {
+      const rows = this.lastTurn().rows;
+      const last = rows[rows.length - 1];
+      if (last?.kind === "compact") last.summary = text;
+      else this.push(rows, { kind: "compact", key: nextKey(), summary: text });
+      return;
+    }
+    const out = tag(text, "local-command-stdout") ?? tag(text, "local-command-stderr");
+    if (out !== undefined) {
+      this.notice(out || "(no output)", "info", line.parent_tool_use_id);
+      return;
+    }
+    if (text.includes("<local-command-caveat>")) return;
+    if (line.origin?.kind === "task-notification" || text.startsWith("<task-notification>")) {
+      const summary = tag(text, "summary") ?? tag(text, "result") ?? "";
+      const tid = tag(text, "tool-use-id");
+      const t = tid ? this.tools.get(tid) : undefined;
+      if (t) t.bg = { status: tag(text, "status") ?? "done", summary };
+      else if (summary) this.notice(summary);
+      return;
+    }
+    if (live) return; // our own prompts are added by addUser
+    if (line.parent_tool_use_id) return; // a subagent's prompt
+    const cmd = tag(text, "command-name");
+    const images = Array.isArray(content) ? content.filter((b: any) => b?.type === "image").length : 0;
+    if (cmd) {
+      const args = tag(text, "command-args") ?? "";
+      this.turns.push({ key: nextKey(), user: { text: `${cmd} ${args}`.trim(), command: cmd }, rows: [], done: true });
+      return;
+    }
+    if (!text.trim() && !images) return;
+    this.turns.push({ key: nextKey(), user: { text, images }, rows: [], done: true });
+  }
+
+  private result(line: Line) {
+    this.busy = false;
+    this.settle();
+    const t = this.lastTurn();
+    t.done = true;
+    t.result = { costUsd: line.total_cost_usd, durationMs: line.duration_ms, isError: !!line.is_error };
+    if (typeof line.total_cost_usd === "number") this.costUsd = line.total_cost_usd;
+    if (line.subtype && line.subtype !== "success") {
+      // "[ede_diagnostic] ..." lines are the CLI's own debug output, not for people.
+      const errs = Array.isArray(line.errors) ? line.errors.filter((e: unknown) => !String(e).startsWith("[ede_diagnostic]")).join("\n") : "";
+      if (this.stopRequested && line.subtype === "error_during_execution") {
+        this.notice("Stopped.", "info");
+      } else {
+        const why = line.subtype === "error_max_turns" ? "Stopped: turn limit reached." : errs || line.result || "The turn ended with an error.";
+        this.notice(String(why), "error");
+      }
+    }
+  }
+
+  /** The process ended (crash, kill, or close). */
+  ended(message?: string) {
+    this.busy = false;
+    this.settle();
+    if (message) this.notice(message, "error");
+  }
+
+  // ---- history -------------------------------------------------------------
+
+  /** Load a transcript (JSON lines from Claude Code's session file). */
+  loadTranscript(text: string, truncated: boolean) {
+    const entries: Line[] = [];
+    for (const l of text.split("\n")) {
+      if (!l.trim()) continue;
+      try {
+        entries.push(JSON.parse(l));
+      } catch {
+        /* partial or foreign line */
+      }
+    }
+    this.truncated = truncated;
+    for (const e of orderEntries(entries)) {
+      if (e.type === "assistant") this.assistant(e, false);
+      else if (e.type === "user" && !e.isMeta) this.user(e, false);
+      else if (e.type === "system" && e.subtype === "compact_boundary") {
+        this.push(this.lastTurn().rows, { kind: "compact", key: nextKey() });
+      }
+      if (e.sessionId && !this.sessionId) this.sessionId = e.sessionId;
+      if (e.type === "assistant" && e.message?.usage) {
+        const u = e.message.usage;
+        this.contextTokens = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.output_tokens ?? 0);
+      }
+    }
+    for (const t of this.turns) t.done = true;
+    for (const t of this.tools.values()) t.done = true;
+  }
+
+  /** Fill an Agent card from its subagent transcript. */
+  loadSubagent(tool: ToolRow, text: string) {
+    tool.children.length = 0;
+    for (const l of text.split("\n")) {
+      if (!l.trim()) continue;
+      let e: Line;
+      try {
+        e = JSON.parse(l);
+      } catch {
+        continue;
+      }
+      if (e.type === "assistant") {
+        const blocks = Array.isArray(e.message?.content) ? e.message!.content : [];
+        for (const b of blocks as ContentBlock[]) {
+          if (b.type === "tool_use") {
+            const row = this.newTool(b, tool.children, false);
+            row.done = true;
+          } else this.block(b, tool.children, undefined, e);
+        }
+      } else if (e.type === "user") {
+        const c = e.message?.content;
+        if (Array.isArray(c)) for (const b of c as ContentBlock[]) if (b.type === "tool_result") this.attachResult(b, e.toolUseResult);
+      }
+    }
+    tool.childrenLoaded = true;
+  }
+}
+
+/** Follow the parentUuid chain back from the newest row, so rewound branches
+ *  drop out (same as Claude Code's own resume). Falls back to file order when
+ *  the chain is broken (e.g. the file was read from the middle). */
+export function orderEntries(entries: Line[]): Line[] {
+  const isMsg = (e: Line) => e.type === "user" || e.type === "assistant" || e.type === "system";
+  const chain = entries.filter((e) => e.uuid && isMsg(e));
+  if (!chain.length) return entries;
+  // Every row with a uuid links the chain (attachments sit between messages).
+  const byId = new Map<string, Line>();
+  for (const e of entries) if (e.uuid) byId.set(e.uuid, e);
+  const out: Line[] = [];
+  const seen = new Set<string>();
+  let cur: Line | undefined = chain[chain.length - 1];
+  while (cur && !seen.has(cur.uuid!)) {
+    seen.add(cur.uuid!);
+    if (isMsg(cur)) out.push(cur);
+    const p: string | undefined = cur.parentUuid ?? cur.logicalParentUuid;
+    cur = p ? byId.get(p) : undefined;
+  }
+  out.reverse();
+  // A chain far shorter than the file means it broke: keep file order.
+  return out.length < chain.length * 0.5 ? chain : out;
+}

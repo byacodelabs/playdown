@@ -36,6 +36,8 @@ export type Action =
   | "toggleMeters"
   | "toggleVoice"
   | "toggleKeepAwake"
+  | "newClaudeUi"
+  | "resumeClaude"
   | "openSettings";
 
 export interface ActionDef {
@@ -79,6 +81,8 @@ export const ACTIONS: ActionDef[] = [
   { id: "toggleMeters", label: "Show / hide Meters in the sidebar" },
   { id: "toggleVoice", label: "Voice input (hold to talk, or tap to start / stop)" },
   { id: "toggleKeepAwake", label: "Keep awake on / off (macOS)" },
+  { id: "newClaudeUi", label: "New Claude session (chat UI)" },
+  { id: "resumeClaude", label: "Resume Claude session…" },
   { id: "openSettings", label: "Open settings" },
 ];
 
@@ -120,6 +124,8 @@ const DEFAULTS: Record<Action, string> = {
   toggleMeters: "",
   toggleVoice: "",
   toggleKeepAwake: "",
+  newClaudeUi: "",
+  resumeClaude: "",
   openSettings: "Mod+,",
 };
 

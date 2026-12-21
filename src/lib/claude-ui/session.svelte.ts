@@ -1,0 +1,351 @@
+// One chat-UI Claude session: drives the `claude` process (claude_session.rs)
+// over stream-json and keeps its ChatModel up to date. Sessions are keyed by
+// the terminal-list id of their row, so the terminal store stays the single
+// list of sessions.
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { ChatModel, type ToolRow } from "./model.svelte";
+import {
+  allowLine,
+  controlLine,
+  denyLine,
+  requestId,
+  unsupportedLine,
+  userLine,
+  type Json,
+  type Line,
+  type PermissionRequest,
+} from "./protocol";
+
+export type UiStatus = "idle" | "working" | "blocked" | "done";
+
+export interface SessionHooks {
+  /** Status changed (drives the dot in the terminal list). */
+  status: (s: UiStatus) => void;
+  /** A title worth showing in the list (first prompt, or the history title). */
+  title: (t: string) => void;
+}
+
+export class ClaudeUiSession {
+  readonly id: string;
+  readonly cwd: string;
+  readonly chat = new ChatModel();
+  /** Process is running. */
+  running = $state(false);
+  starting = $state(false);
+  pending = $state<PermissionRequest[]>([]);
+  error = $state<string | null>(null);
+  /** History is being read. */
+  loading = $state(false);
+  /** Mode/model asked for before the process starts (become CLI flags). */
+  wantMode = $state("default");
+  wantModel = $state<string | null>(null);
+
+  private resumeId: string | null;
+  private unlisten: UnlistenFn[] = [];
+  private hooks: SessionHooks;
+  private titled = false;
+  private disposed = false;
+  private pendingCtl = new Map<string, (r: Json) => void>();
+  private pendingErr = new Map<string, (message: string) => void>();
+
+  constructor(id: string, cwd: string, hooks: SessionHooks, resumeId?: string) {
+    this.id = id;
+    this.cwd = cwd;
+    this.hooks = hooks;
+    this.resumeId = resumeId ?? null;
+  }
+
+  get sessionId(): string | null {
+    return this.chat.sessionId ?? this.resumeId;
+  }
+
+  get status(): UiStatus {
+    if (this.pending.length) return "blocked";
+    if (this.chat.busy || this.starting) return "working";
+    return "idle";
+  }
+
+  /** Busy sessions can't move to a terminal (it would cut off the turn). */
+  get canHandOff(): boolean {
+    return !!this.sessionId && !this.chat.busy && !this.pending.length && !this.starting;
+  }
+
+  private emitStatus() {
+    this.hooks.status(this.status);
+  }
+
+  /** Show a past session's transcript (the process starts on first send). */
+  async loadHistory(title?: string) {
+    if (!this.resumeId) return;
+    if (title) {
+      this.titled = true;
+      this.hooks.title(title);
+    }
+    this.loading = true;
+    try {
+      const t = await invoke<{ text: string; truncated: boolean }>("claude_history_read", {
+        cwd: this.cwd,
+        id: this.resumeId,
+      });
+      this.chat.loadTranscript(t.text, t.truncated);
+      this.chat.sessionId = this.resumeId;
+    } catch (e) {
+      this.error = String(e);
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  /** Start the process ahead of the first message (e.g. to list slash
+   *  commands). Costs no tokens: nothing is sent to the model. */
+  warm() {
+    if (!this.disposed) void this.start().catch(() => {});
+  }
+
+  private startP: Promise<void> | null = null;
+
+  /** Start the process once; concurrent callers wait for the same start. */
+  private start(): Promise<void> {
+    if (this.running) return Promise.resolve();
+    this.startP ??= this.doStart().finally(() => (this.startP = null));
+    return this.startP;
+  }
+
+  private async doStart() {
+    this.starting = true;
+    this.error = null;
+    this.emitStatus();
+    try {
+      this.unlisten.push(
+        await listen<string>(`claude://${this.id}`, (e) => this.onLine(e.payload)),
+        await listen<{ code: number | null; stderr: string }>(`claude-exit://${this.id}`, (e) => this.onExit(e.payload)),
+      );
+      await invoke("claude_open", {
+        id: this.id,
+        cwd: this.cwd,
+        resume: this.sessionId,
+        model: this.wantModel,
+        permissionMode: this.wantMode !== "default" ? this.wantMode : null,
+      });
+      this.running = true;
+      const init = requestId();
+      this.pendingCtl.set(init, (r) => {
+        if (Array.isArray(r.commands)) this.chat.commands = r.commands;
+        if (Array.isArray(r.models)) this.chat.models = r.models;
+      });
+      await this.write(controlLine(init, { subtype: "initialize" }));
+    } catch (e) {
+      this.error = String(e);
+      this.dropListeners();
+      throw e;
+    } finally {
+      this.starting = false;
+      this.emitStatus();
+    }
+  }
+
+  private async write(line: string) {
+    await invoke("claude_send", { id: this.id, line });
+  }
+
+  async send(text: string, images: { mediaType: string; data: string }[] = []) {
+    const t = text.trim();
+    if (!t && !images.length) return;
+    if (!this.titled && !t.startsWith("/")) {
+      this.titled = true;
+      this.hooks.title(t.split("\n")[0].slice(0, 60));
+    }
+    this.trackCommand(t);
+    this.chat.addUser(t, images.length);
+    this.emitStatus();
+    try {
+      await this.start();
+      await this.write(userLine(t, images));
+    } catch (e) {
+      this.chat.ended(`Could not send: ${e}`);
+      this.emitStatus();
+    }
+  }
+
+  /** Keep the model pill in step with /model and /effort, however they were sent. */
+  private trackCommand(t: string) {
+    let m: RegExpExecArray | null;
+    if ((m = /^\/model\s+(\S+)/.exec(t))) this.wantModel = m[1] === "default" ? null : m[1];
+    else if ((m = /^\/effort\s+ultracode(?:\s+(on|off))?\s*$/.exec(t))) this.chat.ultracode = m[1] !== "off";
+    else if ((m = /^\/effort\s+(low|medium|high|xhigh|max|auto)\s*$/.exec(t))) this.chat.effort = m[1] === "auto" ? null : m[1];
+  }
+
+  async interrupt() {
+    if (!this.running) return;
+    this.chat.stopRequested = true;
+    // Pending prompts are moot once the turn stops.
+    for (const p of this.pending) void this.write(denyLine(p, "Interrupted by the user.", true)).catch(() => {});
+    this.pending = [];
+    await this.write(controlLine(requestId(), { subtype: "interrupt" })).catch(() => {});
+    this.emitStatus();
+  }
+
+  async setMode(mode: string) {
+    const prev = this.chat.permissionMode;
+    this.wantMode = mode;
+    this.chat.permissionMode = mode;
+    if (!this.running) return;
+    const id = requestId();
+    // The CLI can refuse (e.g. bypass disabled by policy): put the old mode back.
+    this.pendingErr.set(id, (why) => {
+      this.wantMode = prev;
+      this.chat.permissionMode = prev;
+      this.error = `Could not switch mode: ${why}`;
+    });
+    await this.write(controlLine(id, { subtype: "set_permission_mode", mode })).catch(() => {});
+  }
+
+  /** Switch model. Idle: `/model x`, so the chat shows "Switched to X" like
+   *  Claude Code. Mid-turn a slash command would queue, so use the control call. */
+  async setModel(model: string | null) {
+    this.wantModel = model;
+    if (!this.running) return; // becomes --model when the process starts
+    if (this.chat.busy) {
+      await this.write(controlLine(requestId(), { subtype: "set_model", model: model ?? "default" })).catch(() => {});
+    } else {
+      await this.send(`/model ${model ?? "default"}`);
+    }
+  }
+
+  /** Effort level (null = auto). Zero cost: the CLI answers `/effort` itself. */
+  async setEffort(level: string | null) {
+    if (this.chat.busy) return;
+    await this.send(`/effort ${level ?? "auto"}`);
+  }
+
+  async setUltracode(on: boolean) {
+    if (this.chat.busy) return;
+    await this.send(`/effort ultracode ${on ? "on" : "off"}`);
+  }
+
+  // ---- permissions ---------------------------------------------------------
+
+  private take(req: PermissionRequest) {
+    this.pending = this.pending.filter((p) => p.requestId !== req.requestId);
+    this.emitStatus();
+  }
+
+  async allow(req: PermissionRequest, opts: { always?: boolean; updatedInput?: Json; setMode?: string } = {}) {
+    this.take(req);
+    const perms: Json[] = [];
+    if (opts.always && req.suggestions?.length) perms.push(...req.suggestions);
+    if (opts.setMode) {
+      perms.push({ type: "setMode", mode: opts.setMode, destination: "session" });
+      this.chat.permissionMode = opts.setMode;
+      this.wantMode = opts.setMode;
+    }
+    await this.write(allowLine(req, opts.updatedInput, perms)).catch((e) => (this.error = String(e)));
+  }
+
+  async deny(req: PermissionRequest, message: string) {
+    this.take(req);
+    await this.write(denyLine(req, message)).catch((e) => (this.error = String(e)));
+  }
+
+  // ---- incoming ------------------------------------------------------------
+
+  private onLine(raw: string) {
+    let line: Line;
+    try {
+      line = JSON.parse(raw);
+    } catch {
+      return; // e.g. a login shell's greeting
+    }
+    if (line.type === "control_request") return this.onControl(line);
+    if (line.type === "control_response") {
+      const r = line.response ?? {};
+      const cb = this.pendingCtl.get(r.request_id);
+      const eb = this.pendingErr.get(r.request_id);
+      this.pendingCtl.delete(r.request_id);
+      this.pendingErr.delete(r.request_id);
+      if (r.subtype === "success") cb?.(r.response ?? {});
+      else eb?.(String(r.error ?? "The request was refused."));
+      return;
+    }
+    const wasBusy = this.chat.busy;
+    this.chat.ingest(line);
+    if (line.type === "result" || wasBusy !== this.chat.busy) this.emitStatus();
+    if (line.type === "result") this.hooks.status(this.pending.length ? "blocked" : "done");
+  }
+
+  private onControl(line: Line) {
+    const req = line.request ?? {};
+    const id: string = line.request_id;
+    if (req.subtype === "can_use_tool") {
+      this.pending = [
+        ...this.pending,
+        {
+          requestId: id,
+          toolName: req.tool_name ?? "Tool",
+          displayName: req.display_name,
+          input: req.input ?? {},
+          description: req.description,
+          toolUseId: req.tool_use_id,
+          suggestions: Array.isArray(req.permission_suggestions) ? req.permission_suggestions : [],
+          blockedPath: req.blocked_path,
+        },
+      ];
+      this.emitStatus();
+      return;
+    }
+    void this.write(unsupportedLine(id, String(req.subtype))).catch(() => {});
+  }
+
+  private onExit(p: { code: number | null; stderr: string }) {
+    this.running = false;
+    this.pending = [];
+    this.dropListeners();
+    if (this.disposed) return;
+    const bad = p.code !== 0 && p.code !== null;
+    const tail = p.stderr.trim().split("\n").filter((l) => !l.includes("connectors are disabled")).slice(-6).join("\n");
+    this.chat.ended(bad || (this.chat.busy && tail) ? `Claude Code stopped${p.code != null ? ` (exit ${p.code})` : ""}.${tail ? `\n${tail}` : ""}` : undefined);
+    this.emitStatus();
+  }
+
+  // ---- subagents (history) -------------------------------------------------
+
+  async loadSubagent(tool: ToolRow) {
+    if (tool.childrenLoaded || tool.children.length || !this.sessionId) return;
+    try {
+      const list = await invoke<{ agentId: string; toolUseId?: string }[]>("claude_subagents", {
+        cwd: this.cwd,
+        id: this.sessionId,
+      });
+      const hit = list.find((a) => a.toolUseId === tool.id);
+      if (!hit) {
+        tool.childrenLoaded = true;
+        return;
+      }
+      const t = await invoke<{ text: string }>("claude_subagent_read", {
+        cwd: this.cwd,
+        id: this.sessionId,
+        agentId: hit.agentId,
+      });
+      this.chat.loadSubagent(tool, t.text);
+    } catch {
+      tool.childrenLoaded = true;
+    }
+  }
+
+  // ---- lifecycle -----------------------------------------------------------
+
+  private dropListeners() {
+    for (const u of this.unlisten) u();
+    this.unlisten = [];
+  }
+
+  /** Stop the process (tab closed, or handed off to a terminal). */
+  async dispose() {
+    this.disposed = true;
+    this.dropListeners();
+    if (this.running) await invoke("claude_close", { id: this.id }).catch(() => {});
+    this.running = false;
+  }
+}

@@ -15,6 +15,8 @@
   import TerminalPanel from "./lib/components/TerminalPanel.svelte";
   import SkillsPicker from "./lib/components/SkillsPicker.svelte";
   import PrPicker from "./lib/components/PrPicker.svelte";
+  import ClaudeHistoryPicker from "./lib/claude-ui/ClaudeHistoryPicker.svelte";
+  import { claudeUi } from "./lib/claude-ui/store.svelte";
   import { servers } from "./lib/stores/servers.svelte";
   import AnnotationPanel from "./lib/components/AnnotationPanel.svelte";
   import logoUrl from "./lib/assets/logo.png";
@@ -270,6 +272,8 @@
       case "toggleMeters": settings.toggleMeters(); break;
       case "toggleVoice": voice.toggle(); break;
       case "toggleKeepAwake": keepAwake.toggle(); break;
+      case "newClaudeUi": void claudeUi.open(); break;
+      case "resumeClaude": claudeUi.pickerOpen = true; break;
       case "closeTab": {
         const g = groups.activeGroup;
         if (g && g.activeIndex >= 0) groups.closeTab(g.id, g.activeIndex);
@@ -293,8 +297,13 @@
     return !!(document.activeElement as HTMLElement | null)?.closest(".terminal-panel");
   }
 
+  // Typing in a Claude chat-UI session (its composer is a plain textarea).
+  function typingInClaudeUi(): boolean {
+    return !!(document.activeElement as HTMLElement | null)?.closest(".cu-view textarea, .cu-view input");
+  }
+
   function handleKeydown(e: KeyboardEvent) {
-    if (quickOpen || searchOpen || paletteOpen || settingsOpen || skillsOpen || prsOpen || servers.pickerOpen) return;
+    if (quickOpen || searchOpen || paletteOpen || settingsOpen || skillsOpen || prsOpen || servers.pickerOpen || claudeUi.pickerOpen) return;
 
     // Copy the selected sidebar path with ⌘C/Ctrl+C — unless the user is
     // copying selected text or typing in a form field (then let it pass).
@@ -331,7 +340,7 @@
     if (!action) return;
     // ⌘X/Ctrl+X stays "cut" in editors & inputs — only close a terminal when
     // the terminal itself is focused.
-    if (action === "closeTerminal" && !terminalFocused()) return;
+    if (action === "closeTerminal" && (!terminalFocused() || typingInClaudeUi())) return;
     e.preventDefault();
     runAction(action);
   }
@@ -356,6 +365,9 @@
 {/if}
 {#if prsOpen}
   <PrPicker onClose={() => (prsOpen = false)} />
+{/if}
+{#if claudeUi.pickerOpen}
+  <ClaudeHistoryPicker onClose={() => (claudeUi.pickerOpen = false)} />
 {/if}
 
 <ContextMenu />

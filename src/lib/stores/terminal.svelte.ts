@@ -40,6 +40,9 @@ export interface TermSession {
   cmdStart?: number;
   /** Exit code of the last command, cleared when the next one starts. */
   lastExit?: number;
+  /** Shown as the Claude chat UI instead of a terminal (src/lib/claude-ui).
+   *  Its status comes from the Claude process, not from PTY output. */
+  kind?: "claude-ui";
 }
 
 function uid(): string {
@@ -135,11 +138,16 @@ class TerminalStore {
     }
     const cur = this.activeId ?? this.sessions[0]?.id;
     if (!cur) return;
+    // Split view is for terminals: chat-UI sessions stay single.
+    if (this.isClaudeUi(cur)) return;
     const i = this.sessions.findIndex((s) => s.id === cur);
-    const other =
-      this.sessions.length > 1
-        ? this.sessions[(i + 1) % this.sessions.length].id
-        : this.create();
+    const n = this.sessions.length;
+    let other: string | undefined;
+    for (let k = 1; k < n && !other; k++) {
+      const s = this.sessions[(i + k) % n];
+      if (!s.kind) other = s.id;
+    }
+    other ??= this.create();
     this.splitIds = [cur, other];
     this.activeId = other;
   }
@@ -171,6 +179,67 @@ class TerminalStore {
     this.ensureTicker();
     this.syncBridge();
     return id;
+  }
+
+  /** A Claude chat-UI session row (claude-ui/store.svelte.ts starts its
+   *  process). Always on this computer. */
+  createClaudeUi(custom?: string): string {
+    const id = uid();
+    this.sessions.push({
+      id,
+      label: "Claude",
+      custom,
+      kind: "claude-ui",
+      status: "idle",
+      lastOutput: 0,
+      lastInput: 0,
+      burstBytes: 0,
+      quietTicks: 0,
+      waitHold: false,
+    });
+    this.setActive(id);
+    this.requestFocus();
+    return id;
+  }
+
+  isClaudeUi(id: string): boolean {
+    return this.sessions.some((s) => s.id === id && s.kind === "claude-ui");
+  }
+
+  /** Status reported by a chat-UI session. "idle" after work in a tab you
+   *  are not looking at shows as "done", like a terminal agent. */
+  setClaudeStatus(id: string, status: TermStatus) {
+    const s = this.sessions.find((x) => x.id === id);
+    if (!s) return;
+    const was = s.status;
+    let next = status;
+    if (status === "done" || (status === "idle" && was === "working")) {
+      next = this.isVisible(id) && document.hasFocus() ? "idle" : "done";
+    }
+    if (status === "idle" && was === "done") next = "done";
+    s.status = next;
+    const away = !document.hasFocus() || !this.isVisible(id);
+    if (settings.agentNotifications && away && was !== next) {
+      if (next === "blocked") void notifyNative("Agent needs input", this.displayName(s));
+      else if (next === "done" && was === "working") void notifyNative("Agent finished", this.displayName(s));
+    }
+  }
+
+  /** Turn a chat-UI row into a terminal running `command` (the same Claude
+   *  conversation resumed), keeping its place and name in the list. */
+  convertToTerminal(id: string, command: string, cwd?: string) {
+    const s = this.sessions.find((x) => x.id === id);
+    if (!s || !s.kind) return;
+    s.kind = undefined;
+    // `claude --resume` finds a conversation by folder: start where it ran.
+    if (cwd) s.cwd = cwd;
+    s.label = this.shellName;
+    s.initialCommand = command;
+    s.status = "idle";
+    this.setActive(id);
+    this.requestFocus();
+    this.ensureTicker();
+    this.syncBridge();
   }
 
   /** Show a session that already runs on the server (left by a crash, or
@@ -219,7 +288,8 @@ class TerminalStore {
     clearTimeout(this.syncTimer);
     this.syncTimer = setTimeout(() => {
       void invoke("bridge_sync", {
-        sessions: this.sessions.map((s) => ({
+        // Chat-UI sessions aren't terminals: the phone only sees terminals.
+        sessions: this.sessions.filter((s) => !s.kind).map((s) => ({
           id: s.id,
           label: s.label,
           title: s.title ?? null,
@@ -233,7 +303,10 @@ class TerminalStore {
   /** Bring a session forward. When split: a session already on screen just
    *  takes focus; any other tab replaces the focused pane. */
   setActive(id: string) {
-    if (this.splitIds && !this.splitIds.includes(id)) {
+    // A chat-UI session shows alone: picking one leaves split view.
+    if (this.splitIds && !this.splitIds.includes(id) && this.isClaudeUi(id)) {
+      this.splitIds = null;
+    } else if (this.splitIds && !this.splitIds.includes(id)) {
       const next = [...this.splitIds];
       const at = next.indexOf(this.activeId ?? "");
       next[at < 0 ? 0 : at] = id;
@@ -351,6 +424,7 @@ class TerminalStore {
     if (this.ticker) return;
     this.ticker = setInterval(() => {
       for (const s of this.sessions) {
+        if (s.kind) continue; // chat-UI status comes from its process
         if (s.waitHold) {
           // Waiting on subagents: pin "working" through the silence. Real
           // output resuming (results streaming back) ends the hold.
