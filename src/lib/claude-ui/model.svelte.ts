@@ -4,7 +4,7 @@
 // own work nests under its Agent card via parent_tool_use_id.
 
 import { resultText, type ContentBlock, type Json, type Line } from "./protocol";
-import { applyProgress, applyToolCalls, newWorkflow, taskLine, type TaskLine, type WfState } from "./workflow";
+import { agentRunning, applyProgress, applyToolCalls, newWorkflow, taskLine, type TaskLine, type WfState } from "./workflow";
 
 export interface TextRow { kind: "text"; key: string; text: string; streaming: boolean }
 export interface ThinkingRow { kind: "thinking"; key: string; text: string; streaming: boolean; startedAt: number; ms?: number }
@@ -149,6 +149,7 @@ export class ChatModel {
   private workflowOf(t: ToolRow, live: boolean): WfState {
     if (!t.wf) {
       t.wf = newWorkflow(live ? "running" : "unknown");
+      t.wf.live = live;
       this.wfTools.push(t);
     }
     return t.wf!;
@@ -292,16 +293,17 @@ export class ChatModel {
       return;
     }
     if (st === "task_started" || st === "task_progress" || st === "task_updated" || st === "task_notification") {
-      // A subagent's own commands (a workflow's agents run many): not rows of this chat.
-      if (line.owned_by_subagent) return;
       const tid = line.tool_use_id ?? line.toolUseId;
       const t = tid ? this.tools.get(tid) : undefined;
-      if (t && (t.wf || t.name === "Workflow" || line.task_type === "local_workflow")) return this.workflowEvent(t, line, st);
+      // A subagent's own commands (a workflow's agents run many) are not rows of this
+      // chat; only one that belongs to a row we show (a Bash of an Agent card) keeps its status.
+      if (line.owned_by_subagent && !t) return;
+      if (t && !line.owned_by_subagent && (t.wf || t.name === "Workflow" || line.task_type === "local_workflow")) return this.workflowEvent(t, line, st);
       const summary = line.summary ?? line.description ?? line.message;
       if (t) {
         t.bg = { status: line.status ?? st.replace("task_", ""), summary: typeof summary === "string" ? summary : t.bg?.summary };
       }
-      if (st === "task_notification") this.taskEnded(line.summary ?? summary, line.status, line.task_id);
+      if (st === "task_notification" && !line.owned_by_subagent) this.taskEnded(line.summary ?? summary, line.status, line.task_id);
       return;
     }
     if (st === "informational") {
@@ -475,7 +477,13 @@ export class ChatModel {
   ended(message?: string) {
     this.busy = false;
     this.settle();
-    for (const t of this.wfTools) if (t.wf?.status === "running") t.wf.status = "stopped";
+    for (const t of this.wfTools) {
+      const wf = t.wf;
+      if (wf?.status !== "running") continue;
+      wf.status = "stopped";
+      wf.endedAt ??= Date.now();
+      for (const a of wf.agents) if (agentRunning(a)) a.state = "stopped";
+    }
     if (message) this.notice(message, "error");
   }
 
@@ -513,7 +521,29 @@ export class ChatModel {
 
   /** Fill an Agent card from its subagent transcript. */
   loadSubagent(tool: ToolRow, text: string) {
+    this.forget(tool.children);
     tool.children.length = 0;
+    // A transcript read back is history: a Workflow in it is not running now.
+    this.loadingHistory = true;
+    try {
+      this.readSubagent(tool, text);
+    } finally {
+      this.loadingHistory = false;
+    }
+  }
+
+  /** Drop rows that are about to be replaced (and their workflows) from the lookups. */
+  private forget(rows: Row[]) {
+    for (const r of rows) {
+      if (r.kind !== "tool") continue;
+      this.tools.delete(r.id);
+      const n = this.wfTools.indexOf(r);
+      if (n >= 0) this.wfTools.splice(n, 1);
+      this.forget(r.children);
+    }
+  }
+
+  private readSubagent(tool: ToolRow, text: string) {
     for (const l of text.split("\n")) {
       if (!l.trim()) continue;
       let e: Line;

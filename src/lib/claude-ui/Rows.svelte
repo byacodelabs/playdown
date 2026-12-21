@@ -33,7 +33,7 @@
       {#if r.name}<span class="cu-tl-name">“{r.name}”</span>{/if}
       {#if r.end}<span class="cu-tl-end">{r.end}</span>{/if}
     </div>
-  {:else if r.kind === "tool" && r.name === "Workflow"}
+  {:else if r.kind === "tool" && r.name === "Workflow" && (r.wf || !r.done)}
     <WorkflowCard tool={r} {session} />
   {:else if r.kind === "tool" && !hiddenTool(r.name)}
     <ToolCard tool={r} {session} {depth} />

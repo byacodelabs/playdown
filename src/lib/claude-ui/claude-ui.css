@@ -1169,6 +1169,9 @@
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
 }
+.cu-wf-phase.stopped {
+  color: var(--text-muted);
+}
 .cu-wf-phase.skipped {
   text-decoration: line-through;
   opacity: 0.7;

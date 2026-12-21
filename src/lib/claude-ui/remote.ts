@@ -101,10 +101,11 @@ function simpleTool(t: ToolRow, cwd: string, depth: number): Json {
     s: !t.done ? "run" : t.isError ? "err" : "ok",
   };
   if (t.bg) out.bg = t.bg.status;
-  if (t.name === "Workflow") {
+  if (t.name === "Workflow" && t.wf) {
+    // (A Workflow call that failed has no run: it goes the generic way below, with its error.)
     out.id = t.id;
-    if (t.wf) out.wf = simpleWf(t.wf);
-    if (t.wf && wfRunning(t.wf)) out.s = "run";
+    out.wf = simpleWf(t.wf);
+    if (wfRunning(t.wf)) out.s = "run";
   } else if (t.name === "Bash") {
     out.cmd = clip(i.command, 1200);
     const m = t.meta;
@@ -130,6 +131,11 @@ function simpleTool(t: ToolRow, cwd: string, depth: number): Json {
 }
 
 const MAX_WF_AGENTS = 40;
+
+/** How long ago `t` was, in whole 5 s steps. A phone has its own clock, so it gets
+ *  an elapsed time (not a timestamp); rounding keeps a quiet snapshot unchanged
+ *  between pushes. */
+const sinceMs = (t: number | undefined): number => (t ? Math.floor(Math.max(0, Date.now() - t) / 5000) * 5000 : 0);
 const MAX_PHONE_STEPS = 400;
 
 /** A workflow card: phases, agents (newest last) and their latest steps. */
@@ -155,12 +161,12 @@ function simpleWf(wf: WfState): Json {
       tc: a.toolCalls ?? 0,
       tk: a.tokens ?? 0,
       ms: agentRunning(a) ? 0 : (a.ms ?? 0),
-      t0: agentRunning(a) ? (a.startedAt ?? 0) : 0,
+      el: agentRunning(a) ? sinceMs(a.startedAt) : 0,
     })),
     tk: wf.tokens ?? 0,
     tu: wf.toolUses ?? 0,
     ms: wf.ms ?? (wf.startedAt && wf.endedAt ? wf.endedAt - wf.startedAt : 0),
-    t0: wfRunning(wf) ? (wf.startedAt ?? 0) : 0,
+    el: wfRunning(wf) ? sinceMs(wf.startedAt) : 0,
   };
 }
 

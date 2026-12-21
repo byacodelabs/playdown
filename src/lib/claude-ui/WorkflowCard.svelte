@@ -103,7 +103,7 @@
         <button class="cu-wf-phline" onclick={() => (phasesOpen = !phasesOpen)} aria-expanded={phasesOpen}>
           {@render ring(cur?.state === "now" ? "run" : cur?.state === "failed" ? "err" : cur ? "ok" : "idle")}
           <span class="cu-wf-phtext">
-            <b>Phase {view.current >= 0 ? view.current + 1 : 0} of {view.phases.length}</b>{cur ? ` · ${cur.title}` : ""}{view.next ? ` · next: ${view.next}` : ""}
+            <b>{view.current >= 0 ? `Phase ${view.current + 1} of ${view.phases.length}` : `${view.phases.length} phase${view.phases.length === 1 ? "" : "s"}`}</b>{cur ? ` · ${cur.title}` : ""}{view.next ? ` · next: ${view.next}` : ""}
           </span>
           <svg class="cu-wf-phchev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2.5 7.5 6 4 9.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
         </button>
@@ -111,7 +111,7 @@
           <div class="cu-wf-steps-row">
             {#each view.phases as p, n (n)}
               {#if n}<span class="cu-wf-arrow">→</span>{/if}
-              <span class="cu-wf-phase {p.state}">{p.state === "done" ? "✓ " : p.state === "now" ? "● " : p.state === "failed" ? "✕ " : ""}{p.title}</span>
+              <span class="cu-wf-phase {p.state}">{p.state === "done" ? "✓ " : p.state === "now" ? "● " : p.state === "failed" ? "✕ " : p.state === "stopped" ? "■ " : ""}{p.title}</span>
             {/each}
           </div>
         {/if}
@@ -149,7 +149,7 @@
                   </button>
                   {#if allShown[a.index]}
                     <ol class="cu-wf-all">
-                      {#each a.allSteps ?? [] as s, n (n)}<li>{s.text}</li>{:else}<li class="cu-faint">Loading…</li>{/each}
+                      {#each a.allSteps ?? [] as s, n (n)}<li>{s.text}</li>{:else}<li class="cu-faint">{a.allError ? "Could not read the steps." : a.allSteps ? "No steps recorded." : "Loading…"}</li>{/each}
                     </ol>
                     {#if a.allTruncated}<div class="cu-faint cu-wf-note">The oldest steps are left out.</div>{/if}
                   {/if}

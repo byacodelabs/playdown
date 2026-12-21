@@ -362,6 +362,7 @@ export class ClaudeUiSession {
 
   private wfTimer: ReturnType<typeof setInterval> | null = null;
   private wfBusy = false;
+  private wfTurn = 0;
 
   private watchWorkflows() {
     if (this.wfTimer || this.disposed) return;
@@ -381,9 +382,12 @@ export class ClaudeUiSession {
       return;
     }
     this.wfBusy = true;
+    this.wfTurn++;
     try {
       for (const t of live) {
-        const ids = t.wf!.agents.filter((a) => a.agentId && agentRunning(a)).map((a) => a.agentId!);
+        const all = t.wf!.agents.filter((a) => a.agentId && agentRunning(a)).map((a) => a.agentId!);
+        // One read covers at most 16 agents: a wider fan-out is read in turns.
+        const ids = all.length > 16 ? [...all, ...all].slice((this.wfTurn * 16) % all.length, ((this.wfTurn * 16) % all.length) + 16) : all;
         if (ids.length) await this.readWorkflow(t, ids, false);
       }
     } finally {
@@ -407,7 +411,9 @@ export class ClaudeUiSession {
     const wf = t.wf;
     if (!wf || wf.loaded) return;
     wf.loaded = true;
-    await this.readWorkflow(t, [], !wfRunning(wf));
+    // A run seen live keeps what its events said (the end summary can be missing a
+    // moment after it ends); only a run read back from history is rebuilt from its files.
+    await this.readWorkflow(t, [], !wf.live && !wfRunning(wf));
   }
 
   /** The newest steps of one agent (opened row), or every step ("Show all"). */
@@ -427,8 +433,10 @@ export class ClaudeUiSession {
       });
       a.allSteps = r.steps;
       a.allTruncated = r.truncated;
+      a.allError = false;
       return r;
     } catch {
+      if (all) a.allError = true;
       return null;
     }
   }

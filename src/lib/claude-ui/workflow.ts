@@ -36,6 +36,8 @@ export interface WfAgent {
   /** Every step, once asked for ("Show all steps"). */
   allSteps?: WfStep[];
   allTruncated?: boolean;
+  /** "Show all steps" could not be read. */
+  allError?: boolean;
 }
 
 export interface WfPhase {
@@ -59,6 +61,8 @@ export interface WfState {
   ms?: number;
   /** Filled from the run's files (resume). */
   loaded?: boolean;
+  /** Seen from its events in this session (not only read back from history). */
+  live?: boolean;
 }
 
 const ENDED = new Set(["done", "completed", "failed", "error", "stopped", "killed", "cancelled", "skipped"]);
@@ -90,6 +94,7 @@ function agentOf(e: Json, prev?: WfAgent): WfAgent {
     steps: prev?.steps,
     allSteps: prev?.allSteps,
     allTruncated: prev?.allTruncated,
+    allError: prev?.allError,
   };
 }
 
@@ -178,7 +183,7 @@ export function applyDisk(wf: WfState, d: WfDisk, rebuild: boolean) {
   wf.loaded = true;
 }
 
-export type PhaseState = "done" | "now" | "todo" | "skipped" | "failed";
+export type PhaseState = "done" | "now" | "todo" | "skipped" | "failed" | "stopped";
 
 /** Each phase with its state, the phase in progress, and the next one. */
 export function phaseView(wf: WfState): { phases: { title: string; state: PhaseState }[]; current: number; next?: string } {
@@ -187,7 +192,7 @@ export function phaseView(wf: WfState): { phases: { title: string; state: PhaseS
     const mine = wf.agents.filter((a) => (a.phaseIndex !== undefined ? a.phaseIndex === p.index : a.phase === p.title));
     let state: PhaseState;
     if (mine.some(agentRunning)) state = wf.status === "running" ? "now" : "failed";
-    else if (mine.length) state = mine.some(agentFailed) ? "failed" : "done";
+    else if (mine.length) state = mine.some(agentFailed) ? "failed" : mine.some((a) => a.state === "stopped") ? "stopped" : "done";
     else state = ended ? "skipped" : "todo";
     return { title: p.title, state };
   });
