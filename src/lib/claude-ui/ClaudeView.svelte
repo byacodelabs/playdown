@@ -2,8 +2,8 @@
   import { onDestroy, onMount, tick } from "svelte";
   import { terminal } from "../stores/terminal.svelte";
   import { claudeUi } from "./store.svelte";
-  import { fmtDuration, prettyModel } from "./tools";
-  import type { Turn } from "./model.svelte";
+  import { revealItemInDir } from "@tauri-apps/plugin-opener";
+  import { fmtDuration, localReply, splitAttached } from "./tools";
   import Rows from "./Rows.svelte";
   import PermissionCard from "./PermissionCard.svelte";
   import Composer from "./Composer.svelte";
@@ -21,26 +21,8 @@
   let content = $state<HTMLDivElement>();
   let composer = $state<ReturnType<typeof Composer>>();
   let stick = true;
-
-  /** The CLI answers some commands itself, at no cost: "/model x", "/effort x".
-   *  Those read as a divider ("Switched to X") instead of text, so they can't
-   *  be mistaken for a message from Claude or from the user. */
-  function localReply(t: Turn): { label: string | null; text: string } | null {
-    if (!t.user?.command || !t.done || (t.result?.durationMs ?? 0) >= 1000) return null; // answered by the CLI itself, no model call
-    // Only plain replies (a model change sent mid-turn adds a second one).
-    const replies = t.rows.filter((r) => r.kind === "text" || r.kind === "notice");
-    if (!replies.length || replies.length !== t.rows.length) return null;
-    const first = replies[0];
-    if (first.kind !== "text" && first.kind !== "notice") return null;
-    const text = first.text.replace(/`/g, "").trim();
-    let label: string | null = null;
-    const cap = (w: string) => w[0].toUpperCase() + w.slice(1);
-    let m: RegExpExecArray | null;
-    if ((m = /^Set model to (.+?)(?: for this session| \(|$)/.exec(text))) label = `Switched to ${prettyModel(m[1])}`;
-    else if ((m = /^(?:Set effort level to|Effort level set to) (\w+)/.exec(text))) label = `Effort: ${cap(m[1])}`;
-    else if ((m = /^Ultracode (on|off)/.exec(text))) label = `Ultracode ${m[1]}`;
-    return { label, text };
-  }
+  /** A picture opened full size (data URL), or null. */
+  let lightbox = $state<string | null>(null);
 
   // Stick to the bottom while new output arrives, unless the user scrolled up.
   function onScroll() {
@@ -81,6 +63,12 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="term-view cu-view" class:hidden={!visible} onpointerdown={() => terminal.setActive(id)}>
+  {#if lightbox}
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="cu-lightbox" onclick={() => (lightbox = null)}>
+      <img src={lightbox} alt="Attached, full size" />
+    </div>
+  {/if}
   {#if session}
     <div class="cu-scroll" bind:this={scroller} onscroll={onScroll}>
       <div class="cu-content" bind:this={content}>
@@ -108,7 +96,28 @@
               {#if t.user?.command}
                 <div class="cu-cmdline">{t.user.text}</div>
               {:else if t.user}
-                <div class="cu-user">{#if t.user.images}<span class="cu-chip">🖼 {t.user.images}</span>{/if}{t.user.text}</div>
+                {@const att = splitAttached(t.user.text)}
+                <div class="cu-user">
+                  {#if t.user.pics?.length || att.files.length || t.user.images}
+                    <div class="cu-atts">
+                      {#each t.user.pics ?? [] as pic, n (n)}
+                        <button class="cu-thumb" title="Open full size" onclick={() => (lightbox = `data:${pic.mediaType};base64,${pic.data}`)}>
+                          <img src={`data:${pic.mediaType};base64,${pic.data}`} alt="Attached" />
+                        </button>
+                      {/each}
+                      {#if (t.user.images ?? 0) > (t.user.pics?.length ?? 0)}
+                        <span class="cu-chip">🖼 {(t.user.images ?? 0) - (t.user.pics?.length ?? 0)}</span>
+                      {/if}
+                      {#each att.files as f (f.path)}
+                        <button class="cu-file" title="Show in folder: {f.path}" onclick={() => void revealItemInDir(f.path).catch(() => {})}>
+                          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M4 1.5h5l3 3v10H4z" /><path d="M9 1.5v3h3" /></svg>
+                          {f.name}
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
+                  {att.body}
+                </div>
               {/if}
               <Rows rows={t.rows} {session} />
             {/if}
@@ -139,3 +148,12 @@
     <div class="cu-faint cu-center">This session has ended.</div>
   {/if}
 </div>
+
+<svelte:window
+  onkeydown={(e) => {
+    if (lightbox && e.key === "Escape") {
+      e.preventDefault();
+      lightbox = null;
+    }
+  }}
+/>

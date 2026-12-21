@@ -1,7 +1,7 @@
 // How a tool call reads in the chat: its title line and, for edits, its diff.
 
 import type { Json } from "./protocol";
-import type { ToolRow } from "./model.svelte";
+import type { ModelInfo, ToolRow, Turn } from "./model.svelte";
 
 /** Path shown relative to the session folder when it is inside it. */
 export function relPath(p: unknown, cwd: string): string {
@@ -160,4 +160,98 @@ export function ago(ms: number): string {
   if (d < 86400) return `${Math.floor(d / 3600)}h ago`;
   if (d < 86400 * 30) return `${Math.floor(d / 86400)}d ago`;
   return new Date(ms).toLocaleDateString();
+}
+
+/** "don't ask again" label for a permission request, from the CLI's suggestion. */
+export function alwaysLabel(s: Json[] | undefined, cwd: string): string | null {
+  if (!s?.length) return null;
+  const mode = s.find((x) => x.type === "setMode");
+  if (mode?.mode === "acceptEdits") return "Yes, allow all edits this session";
+  const rules = s.flatMap((x) => (Array.isArray(x.rules) ? x.rules : []));
+  const dirs = s.flatMap((x) => (Array.isArray(x.directories) ? x.directories : []));
+  if (rules.length) {
+    const r = rules.map((r: Json) => (r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName)).join(", ");
+    return `Yes, and don't ask again for ${r}`;
+  }
+  if (dirs.length) return `Yes, and allow access to ${dirs.map((d: string) => relPath(d, cwd) || d).join(", ")}`;
+  return "Yes, and don't ask again";
+}
+
+/** The CLI answers some commands itself, at no cost: "/model x", "/effort x".
+ *  Those read as a divider ("Switched to X") instead of text, so they can't
+ *  be mistaken for a message from Claude or from the user. `label` is null
+ *  for a plain reply with nothing to summarise. */
+export function localReply(t: Turn): { label: string | null; text: string } | null {
+  if (!t.user?.command || !t.done || (t.result?.durationMs ?? 0) >= 1000) return null; // answered by the CLI itself, no model call
+  // Only plain replies (a model change sent mid-turn adds a second one).
+  const replies = t.rows.filter((r) => r.kind === "text" || r.kind === "notice");
+  if (!replies.length || replies.length !== t.rows.length) return null;
+  const first = replies[0];
+  if (first.kind !== "text" && first.kind !== "notice") return null;
+  const text = first.text.replace(/`/g, "").trim();
+  let label: string | null = null;
+  const cap = (w: string) => w[0].toUpperCase() + w.slice(1);
+  let m: RegExpExecArray | null;
+  if ((m = /^Set model to (.+?)(?: for this session| \(|$)/.exec(text))) label = `Switched to ${prettyModel(m[1])}`;
+  else if ((m = /^(?:Set effort level to|Effort level set to) (\w+)/.exec(text))) label = `Effort: ${cap(m[1])}`;
+  else if ((m = /^Ultracode (on|off)/.exec(text))) label = `Ultracode ${m[1]}`;
+  return { label, text };
+}
+
+// ---- model + effort choices (desktop menu and phone view) --------------------
+
+// Shown until the CLI's own list arrives (same wording the CLI uses).
+const MODELS_FALLBACK: ModelInfo[] = [
+  { value: "default", displayName: "Default (recommended)", description: "Use the default model" },
+  { value: "opus", displayName: "Opus", description: "Opus 5.5 · For complex work and everyday tasks" },
+  { value: "fable", displayName: "Fable", description: "Fable 5.2 · For your toughest challenges" },
+  { value: "sonnet", displayName: "Sonnet", description: "Sonnet 5.5 · Most efficient for simpler tasks" },
+  { value: "haiku", displayName: "Haiku", description: "Haiku 5.5 · Fastest for quick answers" },
+];
+// Pinned versions the CLI accepts by full name but its own list omits.
+const MODELS_EARLIER: ModelInfo[] = [
+  { value: "claude-opus-4-8", displayName: "Opus 4.8", description: "Opus 4.8 · Earlier version" },
+  { value: "claude-sonnet-4-6", displayName: "Sonnet 4.6", description: "Sonnet 4.6 · Earlier version" },
+  { value: "claude-haiku-4-5", displayName: "Haiku 4.5", description: "Haiku 4.5 · Earlier version" },
+];
+export const EFFORT_LEVELS = [
+  { v: "low", label: "Low" },
+  { v: "medium", label: "Medium" },
+  { v: "high", label: "High" },
+  { v: "xhigh", label: "Extra high" },
+  { v: "max", label: "Max" },
+] as const;
+
+export interface ModelChoice {
+  value: string;
+  title: string;
+  sub: string;
+  earlier: boolean;
+  /** The full model name the alias currently means (from the CLI). */
+  resolved?: string;
+}
+
+/** "Opus 5.5 · blurb · price" → title "Opus 5.5", sub "blurb · price". */
+function modelParts(m: ModelInfo): { title: string; sub: string } {
+  if (m.value === "default") return { title: m.displayName, sub: m.description };
+  const [first, ...rest] = m.description.split(" · ");
+  return rest.length ? { title: first, sub: rest.join(" · ") } : { title: m.displayName, sub: m.description };
+}
+
+/** The models to offer: the CLI's list (or the fallback) then the pinned earlier ones. */
+export function modelChoices(fromCli: ModelInfo[]): ModelChoice[] {
+  const main = (fromCli.length ? fromCli : MODELS_FALLBACK).map((m) => ({ value: m.value, ...modelParts(m), earlier: false, resolved: m.resolvedModel }));
+  const old = MODELS_EARLIER.map((m) => ({ value: m.value, title: m.displayName, sub: "Pinned version", earlier: true }));
+  return [...main, ...old];
+}
+
+/** Files a phone attached were saved on this computer and named at the end of
+ *  the message ("Attached file: /…/playdown-uploads/…/a.txt"). Splits that
+ *  line off, so the message shows its text and the files as chips. */
+export function splitAttached(text: string): { body: string; files: { name: string; path: string }[] } {
+  const m = /\n*Attached files?: (\S[^\n]*)$/.exec(text);
+  if (!m) return { body: text, files: [] };
+  const paths = m[1].split(", ").filter((p) => p.includes("/playdown-uploads/"));
+  if (!paths.length) return { body: text, files: [] };
+  return { body: text.slice(0, m.index), files: paths.map((path) => ({ path, name: path.slice(path.lastIndexOf("/") + 1) })) };
 }

@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Json, PermissionRequest } from "./protocol";
   import type { ClaudeUiSession } from "./session.svelte";
-  import { toolTitle, toolDiff, relPath } from "./tools";
+  import { toolTitle, toolDiff, alwaysLabel } from "./tools";
   import Markdown from "./Markdown.svelte";
   import { onMount } from "svelte";
 
@@ -27,21 +27,7 @@
     toolDiff({ kind: "tool", key: "", id: "", name: req.toolName, input: i, partial: "", done: false, startedAt: 0, children: [] }),
   );
 
-  /** "don't ask again" label from the CLI's suggestion. */
-  function alwaysLabel(s: Json[] | undefined): string | null {
-    if (!s?.length) return null;
-    const mode = s.find((x) => x.type === "setMode");
-    if (mode?.mode === "acceptEdits") return "Yes, allow all edits this session";
-    const rules = s.flatMap((x) => (Array.isArray(x.rules) ? x.rules : []));
-    const dirs = s.flatMap((x) => (Array.isArray(x.directories) ? x.directories : []));
-    if (rules.length) {
-      const r = rules.map((r: Json) => (r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName)).join(", ");
-      return `Yes, and don't ask again for ${r}`;
-    }
-    if (dirs.length) return `Yes, and allow access to ${dirs.map((d: string) => relPath(d, session.cwd) || d).join(", ")}`;
-    return "Yes, and don't ask again";
-  }
-  const always = $derived(alwaysLabel(req.suggestions));
+  const always = $derived(alwaysLabel(req.suggestions, session.cwd));
 
   // ---- AskUserQuestion -----------------------------------------------------
   const questions = $derived<Json[]>(req.toolName === "AskUserQuestion" && Array.isArray(i.questions) ? i.questions : []);

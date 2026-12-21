@@ -39,9 +39,16 @@ export interface ToolRow {
 }
 export type Row = TextRow | ThinkingRow | NoticeRow | CompactRow | ToolRow;
 
+/** A picture on one of your messages (kept so it can be shown and opened). */
+export interface Pic {
+  mediaType: string;
+  data: string; // base64
+}
+export const MAX_PICS = 8;
+
 export interface Turn {
   key: string;
-  user?: { text: string; images?: number; command?: string };
+  user?: { text: string; images?: number; command?: string; pics?: Pic[] };
   rows: Row[];
   done: boolean;
   result?: { costUsd?: number; durationMs?: number; isError?: boolean };
@@ -188,12 +195,12 @@ export class ChatModel {
 
   // ---- live ----------------------------------------------------------------
 
-  addUser(text: string, images = 0) {
+  addUser(text: string, pics: Pic[] = []) {
     // "/model x" is a command, not a message: it must not look like one of ours.
     const name = /^\/([\w:-]+)(\s|$)/.exec(text)?.[1];
     const command = name && (!this.commands.length || this.commands.some((c) => c.name === name)) ? `/${name}` : undefined;
     this.stopRequested = false;
-    this.turns.push({ key: nextKey(), user: { text, images, command }, rows: [], done: false });
+    this.turns.push({ key: nextKey(), user: { text, images: pics.length, command, pics: pics.slice(0, MAX_PICS) }, rows: [], done: false });
     this.busy = true;
   }
 
@@ -359,14 +366,19 @@ export class ChatModel {
     if (live) return; // our own prompts are added by addUser
     if (line.parent_tool_use_id) return; // a subagent's prompt
     const cmd = tag(text, "command-name");
-    const images = Array.isArray(content) ? content.filter((b: any) => b?.type === "image").length : 0;
+    const blocks = Array.isArray(content) ? content.filter((b: any) => b?.type === "image") : [];
+    const images = blocks.length;
+    const pics: Pic[] = blocks
+      .filter((b: any) => b.source?.type === "base64" && typeof b.source.data === "string" && typeof b.source.media_type === "string")
+      .slice(0, MAX_PICS)
+      .map((b: any) => ({ mediaType: b.source.media_type, data: b.source.data }));
     if (cmd) {
       const args = tag(text, "command-args") ?? "";
       this.turns.push({ key: nextKey(), user: { text: `${cmd} ${args}`.trim(), command: cmd }, rows: [], done: true });
       return;
     }
     if (!text.trim() && !images) return;
-    this.turns.push({ key: nextKey(), user: { text, images }, rows: [], done: true });
+    this.turns.push({ key: nextKey(), user: { text, images, pics }, rows: [], done: true });
   }
 
   private result(line: Line) {

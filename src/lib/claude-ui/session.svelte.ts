@@ -177,7 +177,7 @@ export class ClaudeUiSession {
       this.hooks.title(t.split("\n")[0].slice(0, 60));
     }
     this.trackCommand(t);
-    this.chat.addUser(t, images.length);
+    this.chat.addUser(t, images);
     this.emitStatus();
     try {
       await this.start();
