@@ -31,24 +31,33 @@
 
   // ---- AskUserQuestion -----------------------------------------------------
   const questions = $derived<Json[]>(req.toolName === "AskUserQuestion" && Array.isArray(i.questions) ? i.questions : []);
-  let picks = $state<Record<string, string[]>>({});
-  let other = $state<Record<string, string>>({});
+  // Kept per question INDEX: two questions may share the same text.
+  let picks = $state<string[][]>([]);
+  let other = $state<string[]>([]);
 
-  function pick(q: Json, label: string) {
-    const cur = picks[q.question] ?? [];
-    picks[q.question] = q.multiSelect ? (cur.includes(label) ? cur.filter((x) => x !== label) : [...cur, label]) : [label];
+  function pick(n: number, q: Json, label: string) {
+    const cur = picks[n] ?? [];
+    picks[n] = q.multiSelect ? (cur.includes(label) ? cur.filter((x) => x !== label) : [...cur, label]) : [label];
   }
+  /** One answer text per question (null while unanswered). */
+  const chosenFor = $derived(
+    questions.map((_, n) => {
+      const chosen = [...(picks[n] ?? [])];
+      const o = other[n]?.trim();
+      if (o) chosen.push(o);
+      return chosen.length ? chosen.join(", ") : null;
+    }),
+  );
+  /** The CLI takes `{ question text: answer }`; identical texts share a key, so their answers are joined. */
   const answers = $derived.by(() => {
     const out: Record<string, string> = {};
-    for (const q of questions) {
-      const chosen = [...(picks[q.question] ?? [])];
-      const o = other[q.question]?.trim();
-      if (o) chosen.push(o);
-      if (chosen.length) out[q.question] = chosen.join(", ");
-    }
+    questions.forEach((q, n) => {
+      const a = chosenFor[n];
+      if (a) out[q.question] = out[q.question] ? `${out[q.question]}, ${a}` : a;
+    });
     return out;
   });
-  const allAnswered = $derived(questions.every((q) => answers[q.question]));
+  const allAnswered = $derived(chosenFor.length > 0 && chosenFor.every((a) => a !== null));
 
   function submitAnswers() {
     if (!allAnswered) return;
@@ -98,18 +107,18 @@
 <div class="cu-perm" bind:this={root} tabindex="-1" onkeydown={onKey}>
   {#if questions.length}
     <div class="cu-perm-title">Claude has {questions.length === 1 ? "a question" : `${questions.length} questions`}</div>
-    {#each questions as q (q.question)}
+    {#each questions as q, qi (qi)}
       <div class="cu-askq">
         {#if q.header}<span class="cu-chip">{q.header}</span>{/if}
         <div class="cu-askq-text">{q.question}</div>
         <div class="cu-opts">
           {#each q.options ?? [] as o, n (n)}
-            <button class="cu-opt" class:on={(picks[q.question] ?? []).includes(o.label)} onclick={() => pick(q, o.label)}>
+            <button class="cu-opt" class:on={(picks[qi] ?? []).includes(o.label)} onclick={() => pick(qi, q, o.label)}>
               <span class="cu-opt-label">{o.label}</span>
               {#if o.description}<span class="cu-opt-desc">{o.description}</span>{/if}
             </button>
           {/each}
-          <input class="cu-other" placeholder="Other…" bind:value={other[q.question]} />
+          <input class="cu-other" placeholder="Other…" bind:value={other[qi]} />
         </div>
       </div>
     {/each}
