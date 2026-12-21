@@ -13,7 +13,7 @@ status) to companion processes — e.g. [`playdown-remote`](https://github.com/z
 
 | op | fields | effect |
 |---|---|---|
-| `hello` | `v` (int), `name`?, `version`?, `pid`? | handshake; server replies `hello`. The optional fields identify the companion in Playdown's Settings. |
+| `hello` | `v` (int), `name`?, `version`?, `pid`?, `caps`? | handshake; server replies `hello`. The optional fields identify the companion in Playdown's Settings. `caps` (string list) opts in to extensions; today only `"claude-ui"` (see [Chat-UI sessions](#chat-ui-sessions-capability-claude-ui)). |
 | `status` | `viewers` (int) | how many devices this companion is serving; shown in Settings |
 | `sessions` | — | server replies a `sessions` snapshot |
 | `attach` | `id` | server replies `scrollback` for that session (~64KB replay) |
@@ -33,7 +33,51 @@ status) to companion processes — e.g. [`playdown-remote`](https://github.com/z
 | `error` | `msg` | request failed |
 | `bye` | - | the user disconnected this companion from Playdown's Settings. Stop; do not reconnect. |
 
-`sessions[]` items: `{ id, label, title?, custom?, status }` where `status ∈ idle | working | blocked | done` (see the agent-status heuristics in Playdown).
+`sessions[]` items: `{ id, label, title?, custom?, status, kind? }` where `status ∈ idle | working | blocked | done` (see the agent-status heuristics in Playdown). `kind` is only ever `"claude-ui"` (a chat-UI session, below) and is only sent to companions that declared that capability.
+
+## Chat-UI sessions (capability `claude-ui`)
+
+A Claude Code session can run as a chat view instead of a terminal. It has no
+PTY, so `attach` / `input` / `resize` / `output` do not apply. Playdown parses
+the conversation once and gives a companion a small, flat description of it, so
+a phone page does not need to understand Claude's stream format. A companion
+that does not send `caps: ["claude-ui"]` never sees these sessions (nothing
+changes for it). Without the capability the `ui_*` ops are ignored.
+
+Client → Playdown:
+
+| op | fields | effect |
+|---|---|---|
+| `ui_attach` | `id` | start watching; replies with a full `ui` event, then updates follow. Counted per companion, so Playdown builds updates only while someone watches. |
+| `ui_detach` | `id` | stop watching |
+| `ui_send` | `id`, `text`, `files`? | send a message (text ≤ 64 KB). `files` is up to 6 `{ name, mime, data (b64) }` (each ≤ 8 MB of base64, the whole request ≤ 16 MB). Images (`jpeg`, `png`, `gif`, `webp`) go to Claude as images; any other file is saved in a private temp folder on the computer and its path is added to the message. |
+| `ui_allow` | `id`, `req`, `always`?, `mode`?, `answers`? | allow the pending request `req`. `always` = "don't ask again" (when offered); `mode` = a permission mode to switch to (plan approval); `answers` = `{ question: answer }` for a question card |
+| `ui_deny` | `id`, `req`, `message`? | refuse it, with optional feedback for Claude |
+| `ui_interrupt` | `id` | stop the current turn |
+| `ui_mode` | `id`, `mode` | `default`, `acceptEdits`, `plan`, `auto` or `bypassPermissions` |
+| `ui_model` | `id`, `model` | a model alias or name (`default` for the default) |
+| `ui_effort` | `id`, `level`, `on`? | `low` … `max`, or `auto`; or `level: "ultracode"` with `on` (bool) to switch Ultracode |
+| `ui_open` | `resume`?, `title`?, `terminal`? | open a new chat-UI session on the computer; with `resume` (a Claude session id) continue that past session instead, in a terminal when `terminal` is true |
+| `ui_history` | — | list past Claude sessions of the folder Playdown has open; answered with a `ui_history` event |
+| `ui_pic` | `id`, `k`, `n` | send the full picture `n` of the turn with key `k` (a thumbnail in the chat is only ~144 px). Answered with a `ui_pic` event to companions watching `id`; never cached. Read-only. |
+
+Playdown → client:
+
+`{ "ev": "ui", "id", "meta", "pending", "offset", "from", "turns" }`. `turns`
+replaces the client's turns from index `from` on (`from: 0` is the whole
+conversation), so streaming sends only the turn that changed. `offset` is how
+many older turns Playdown left out (only the latest 40 are kept). `meta` and
+`pending` are always whole.
+
+- `meta`: `st` (status), `busy`, `starting`, `mode`, `model`, `modelName`, `effort`, `ultra`, `tok`, `cost`, `cwd`, `err`, and the choices to offer: `models` (`{v,t,s,e}`), `levels` (`[value,label]`), `modes` (`[value,label,hint,danger]`), `ultraOk`.
+- `pending`: waiting requests, each `{ r, n }` plus `v`/`d` (verb, detail), `cmd`, `diff` (`[sign, text]` lines), `always` (label), or `q` (questions `{q,h,m,o:[{l,d}]}`), or `plan`.
+- a turn: `{ k, d (done), u? (user text), i? (image count), ims? (a ~144 px JPEG data URL per image, `""` until ready), fl? (names of files the phone attached), c? (command), div? (a divider label instead of rows), ms?, rows }`. A row is `{t:"text",x}`, `{t:"think",on,ms}`, `{t:"note",l,x}`, `{t:"compact"}` or `{t:"tool",n,v,d,s ("run"|"ok"|"err")}` with any of `cmd`, `out`, `diff`, `todos`, `plan`, `res`, `bg`, `kids` (a subagent's own rows, nested).
+
+`ui_pic` event: `{ "ev": "ui_pic", id, k, n, mime, data (b64) }` (a copy of at most ~1600 px).
+
+`ui_history` event (to every companion with the capability): `{ "ev": "ui_history", cwd, sessions: [{ id, t (title), p (last prompt), m (modified, seconds), sz (bytes), rid (the open chat row for it, or null) }] }`, newest first, at most 60.
+
+All of it is text a model wrote: render it as text, never as HTML.
 
 ## Notes for companion authors
 

@@ -7,6 +7,7 @@ import { settings } from "../stores/settings.svelte";
 import { workspace } from "../stores/workspace.svelte";
 import { ui } from "../stores/ui.svelte";
 import type { ClaudeUiSession } from "./session.svelte";
+import { forgetPhone } from "./remote-boot";
 
 class ClaudeUiStore {
   private sessions = new Map<string, ClaudeUiSession>();
@@ -90,6 +91,7 @@ class ClaudeUiStore {
     const s = this.sessions.get(id);
     if (!s) return;
     this.sessions.delete(id);
+    forgetPhone(id);
     await s.dispose();
   }
 }

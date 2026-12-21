@@ -199,6 +199,7 @@ class TerminalStore {
     });
     this.setActive(id);
     this.requestFocus();
+    this.syncBridge(); // a phone sees the new chat
     return id;
   }
 
@@ -218,6 +219,7 @@ class TerminalStore {
     }
     if (status === "idle" && was === "done") next = "done";
     s.status = next;
+    if (next !== was) this.syncBridge(); // the phone's list and badges follow
     const away = !document.hasFocus() || !this.isVisible(id);
     if (settings.agentNotifications && away && was !== next) {
       if (next === "blocked") void notifyNative("Agent needs input", this.displayName(s));
@@ -288,13 +290,15 @@ class TerminalStore {
     clearTimeout(this.syncTimer);
     this.syncTimer = setTimeout(() => {
       void invoke("bridge_sync", {
-        // Chat-UI sessions aren't terminals: the phone only sees terminals.
-        sessions: this.sessions.filter((s) => !s.kind).map((s) => ({
+        // Chat-UI sessions carry `kind`: the bridge shows them only to
+        // companions that asked for them (capability "claude-ui").
+        sessions: this.sessions.map((s) => ({
           id: s.id,
           label: s.label,
           title: s.title ?? null,
           custom: s.custom ?? null,
           status: s.status,
+          kind: s.kind ?? null,
         })),
       }).catch(() => {});
     }, 50);
