@@ -98,17 +98,24 @@ fn reap(mut p: Proc) -> Option<i32> {
     signal_tree(pid, false);
     let give_up = Instant::now() + Duration::from_millis(1500);
     let mut status = None;
+    // Whether the group still had a member the last time it was checked.
+    // Once it is seen empty (after the leader was reaped) it is never
+    // signalled again: its id is then free for another process group.
+    let mut left = true;
     while Instant::now() < give_up {
         if status.is_none() {
             status = p.child.try_wait().ok().flatten();
         }
-        if status.is_some() && !group_alive(pid) {
-            break;
+        if status.is_some() {
+            left = group_alive(pid);
+            if !left {
+                break;
+            }
         }
         std::thread::sleep(Duration::from_millis(20));
     }
     // What is still there now ignored SIGTERM, or the leader hung.
-    if status.is_none() || group_alive(pid) {
+    if status.is_none() || left {
         signal_tree(pid, true);
     }
     if status.is_none() {
@@ -332,7 +339,8 @@ fn spawn_session(
     // stderr: keep the last few KB for the exit report.
     let tail = Arc::new(Mutex::new(Vec::<u8>::new()));
     let tail2 = tail.clone();
-    let err_thread = std::thread::spawn(move || {
+    let (err_done_tx, err_done_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
         let mut r = stderr;
         let mut buf = [0u8; 4096];
         while let Ok(n) = r.read(&mut buf) {
@@ -346,6 +354,7 @@ fn spawn_session(
                 t.drain(..len - 8192);
             }
         }
+        let _ = err_done_tx.send(());
     });
 
     let out_event = format!("claude://{id}");
@@ -361,10 +370,14 @@ fn spawn_session(
             }
             emit(&out_event, serde_json::Value::String(line));
         }
-        let _ = err_thread.join();
         // stdout closed: the process ended (or is ending). Reap it here
         // unless claude_close already took it over, or the id now belongs to a
         // newer process. The map lock is released before waiting.
+        //
+        // Reap first, read the rest of stderr after: a child that inherited
+        // claude's stderr (an MCP server, a hook) holds that pipe open until it
+        // is killed, so waiting for stderr to end first could wait forever,
+        // and then nothing would ever kill that child.
         let mine = {
             let mut map = st.0.lock().unwrap();
             if map.get(&sid).is_some_and(|p| p.gen == gen) {
@@ -375,6 +388,9 @@ fn spawn_session(
         };
         // reap() also ends what claude started and left running.
         let code = mine.and_then(reap);
+        // The group is gone now, so stderr normally ends at once. A process
+        // that left the group (setsid) may still hold it: do not wait on that.
+        let _ = err_done_rx.recv_timeout(Duration::from_millis(500));
         let stderr_tail = String::from_utf8_lossy(&tail.lock().unwrap()).to_string();
         emit(&exit_event, serde_json::json!({ "code": code, "stderr": stderr_tail }));
     });
@@ -616,6 +632,32 @@ mod tests {
             dead
         });
         assert!(gone, "child outlived its session");
+    }
+
+    /// A child that still holds claude's stderr (as an MCP server that inherited
+    /// it does) must not stop the cleanup: it is killed, and the exit is reported.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_holding_stderr_is_killed_and_the_exit_reported() {
+        let state = ClaudeState::default();
+        let (emit, rx) = collector();
+        // The child keeps the inherited stderr; only stdout and stdin are its own.
+        // It does not ignore SIGTERM: what is tested is the held pipe, and a
+        // quick death keeps it from delaying tests that run alongside.
+        let script = "sleep 60 >/dev/null </dev/null & echo $!; exit 0";
+        assert!(spawn_session(&state, "stderr-held", "main", sh(script), emit).unwrap());
+        let (lines, exit) = wait_exit(&rx);
+        assert_eq!(exit["code"], 0);
+        let child: i32 = lines[0].trim().parse().unwrap();
+        let gone = (0..50).any(|_| {
+            // SAFETY: probing a pid with signal 0.
+            let dead = unsafe { libc::kill(child, 0) } == -1;
+            if !dead {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            dead
+        });
+        assert!(gone, "child holding stderr outlived its session");
     }
 
     /// A normal self-exit with nothing left behind does not wait for the grace period.
