@@ -273,6 +273,7 @@
       case "toggleKeepAwake": keepAwake.toggle(); break;
       case "newClaudeUi": void claudeUi.open(); break;
       case "resumeClaude": claudeUi.pickerOpen = true; break;
+      case "toggleClaudeView": if (terminal.activeId) void claudeUi.toggleView(terminal.activeId); break;
       case "closeTab": {
         const g = groups.activeGroup;
         if (g && g.activeIndex >= 0) groups.closeTab(g.id, g.activeIndex);

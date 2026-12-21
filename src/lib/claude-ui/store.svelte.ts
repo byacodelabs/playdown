@@ -6,11 +6,32 @@ import { terminal } from "../stores/terminal.svelte";
 import { settings } from "../stores/settings.svelte";
 import { workspace } from "../stores/workspace.svelte";
 import { ui } from "../stores/ui.svelte";
-import type { ClaudeUiSession } from "./session.svelte";
+import { invoke } from "@tauri-apps/api/core";
+import type { ClaudeUiSession, SessionHooks } from "./session.svelte";
 import { forgetPhone } from "./remote-boot";
+
+/** Claude Code running in a terminal (src-tauri/src/term_claude.rs). */
+export interface TermClaude {
+  pid: number;
+  sessionId: string;
+  cwd: string;
+  busy: boolean;
+}
+
+const BUSY = "Claude is working. Wait until the turn ends (or stop it), then try again.";
+
+/** A row's status and title follow its chat session. */
+function hooksFor(id: string): SessionHooks {
+  return {
+    status: (st) => terminal.setClaudeStatus(id, st),
+    title: (t) => terminal.setTitle(id, t),
+  };
+}
 
 class ClaudeUiStore {
   private sessions = new Map<string, ClaudeUiSession>();
+  /** Rows being switched from a terminal (a double click switches once). */
+  private switching = new Set<string>();
   /** "Resume Claude session…" picker. */
   pickerOpen = $state(false);
 
@@ -45,15 +66,7 @@ class ClaudeUiStore {
     // The chat UI's code is fetched on first use, not at startup.
     const [{ ClaudeUiSession }] = await Promise.all([import("./session.svelte"), import("./ClaudeView.svelte")]);
     const id = terminal.createClaudeUi(opts.title);
-    const s = new ClaudeUiSession(
-      id,
-      cwd,
-      {
-        status: (st) => terminal.setClaudeStatus(id, st),
-        title: (t) => terminal.setTitle(id, t),
-      },
-      opts.resume,
-    );
+    const s = new ClaudeUiSession(id, cwd, hooksFor(id), opts.resume);
     this.sessions.set(id, s);
     if (opts.resume) void s.loadHistory(opts.title);
     return id;
@@ -77,13 +90,56 @@ class ClaudeUiStore {
       return;
     }
     if (!s.canHandOff) {
-      ui.flash("Claude is working. Wait until the turn ends (or stop it), then try again.");
+      ui.flash(BUSY);
       return;
     }
     // Resolves once the chat's process has exited, so the terminal's
     // `claude --resume` never shares the session file with a dying process.
     await this.dispose(id);
     terminal.convertToTerminal(id, `${settings.agentCommand || "claude"} --resume ${sid}`, s.cwd);
+  }
+
+  /** Move a terminal running Claude Code to the chat UI: end that claude,
+   *  then resume the same conversation here, in the same row. Only between
+   *  turns (the reverse of handOff). */
+  async fromTerminal(id: string) {
+    const row = terminal.sessions.find((s) => s.id === id);
+    if (!row || row.kind || row.server || this.switching.has(id)) return;
+    // The terminal's own activity backs up Claude's record of being busy.
+    if (row.status === "working") {
+      ui.flash(BUSY);
+      return;
+    }
+    // Fetched first, so the row is not left showing a closed terminal.
+    const [{ ClaudeUiSession }] = await Promise.all([import("./session.svelte"), import("./ClaudeView.svelte")]);
+    let c: TermClaude;
+    this.switching.add(id);
+    try {
+      // Closes the terminal and resolves once its claude has exited (a few
+      // seconds), so the chat's `claude --resume` never shares the session
+      // file with it.
+      ui.flash("Switching to chat UI…", "ok", 15000);
+      c = await invoke<TermClaude>("term_claude_take", { id });
+      ui.notice = null;
+    } catch (e) {
+      ui.flash(String(e));
+      return;
+    } finally {
+      this.switching.delete(id);
+    }
+    if (!terminal.sessions.some((s) => s.id === id)) return; // closed meanwhile
+    // The terminal's title (Claude Code's topic, after its status glyph)
+    // names the chat, so the next message does not rename it.
+    const title = row.title?.replace(/^[^\p{L}\p{N}]+/u, "").trim() || undefined;
+    const s = new ClaudeUiSession(id, c.cwd, hooksFor(id), c.sessionId);
+    this.sessions.set(id, s);
+    terminal.convertToClaudeUi(id);
+    void s.loadHistory(title);
+  }
+
+  /** Switch a Claude session between the chat UI and a terminal, in place. */
+  toggleView(id: string) {
+    return terminal.isClaudeUi(id) ? this.handOff(id) : this.fromTerminal(id);
   }
 
   /** The row was closed (its ClaudeView unmounted): end the process. */

@@ -244,6 +244,29 @@ class TerminalStore {
     this.syncBridge();
   }
 
+  /** Turn a terminal row into a chat-UI row (the same Claude conversation,
+   *  resumed by claude-ui/store.svelte.ts), keeping its place and name. */
+  convertToClaudeUi(id: string) {
+    const s = this.sessions.find((x) => x.id === id);
+    if (!s || s.kind || s.server) return;
+    // Chat-UI sessions stay out of split view.
+    if (this.splitIds?.includes(id)) this.splitIds = null;
+    delete this.remoteHeld[id];
+    s.kind = "claude-ui";
+    s.label = "Claude";
+    s.initialCommand = undefined;
+    s.cwd = undefined;
+    s.cmdStart = undefined;
+    s.lastExit = undefined;
+    s.waitHold = false;
+    s.burstBytes = 0;
+    s.quietTicks = 0;
+    s.status = "idle";
+    this.setActive(id);
+    this.requestFocus();
+    this.syncBridge();
+  }
+
   /** Show a session that already runs on the server (left by a crash, or
    *  started from another computer). Doesn't take focus. */
   adopt(id: string, host: string, shell: string) {

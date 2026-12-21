@@ -38,6 +38,7 @@ export type Action =
   | "toggleKeepAwake"
   | "newClaudeUi"
   | "resumeClaude"
+  | "toggleClaudeView"
   | "openSettings";
 
 export interface ActionDef {
@@ -83,6 +84,7 @@ export const ACTIONS: ActionDef[] = [
   { id: "toggleKeepAwake", label: "Keep awake on / off (macOS)" },
   { id: "newClaudeUi", label: "New Claude session (chat UI)" },
   { id: "resumeClaude", label: "Resume Claude session…" },
+  { id: "toggleClaudeView", label: "Show the Claude session as chat UI / as terminal" },
   { id: "openSettings", label: "Open settings" },
 ];
 
@@ -126,6 +128,7 @@ const DEFAULTS: Record<Action, string> = {
   toggleKeepAwake: "",
   newClaudeUi: "",
   resumeClaude: "",
+  toggleClaudeView: "",
   openSettings: "Mod+,",
 };
 

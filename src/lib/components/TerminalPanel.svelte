@@ -6,7 +6,7 @@
   import { ui } from "../stores/ui.svelte";
   import { shortHost } from "../stores/servers.svelte";
   import TerminalView from "./TerminalView.svelte";
-  import { claudeUi } from "../claude-ui/store.svelte";
+  import { claudeUi, type TermClaude } from "../claude-ui/store.svelte";
 
   // The chat UI (and its stylesheet) is fetched when the first chat session
   // exists, so a Playdown that never opens one does not pay for it at startup.
@@ -46,9 +46,53 @@
     ui.showMenu(Math.max(8, r.right - 240), r.bottom + 4, items);
   }
 
-  // Right-click on a chat-UI row.
-  function rowMenu(e: MouseEvent, s: import("../stores/terminal.svelte").TermSession) {
-    if (s.kind !== "claude-ui") return;
+  // Whether the active terminal runs Claude Code, which offers "Show as chat
+  // UI". Checked when the tab or its activity changes; nothing polls.
+  const active = $derived(terminal.sessions.find((x) => x.id === terminal.activeId));
+  let claudeHere = $state(false);
+  let checkedId: string | null = null;
+  $effect(() => {
+    const s = active;
+    const id = s && !s.kind && !s.server ? s.id : null;
+    const status = s?.status; // re-check when Claude starts, finishes a turn or exits
+    if (!id) {
+      claudeHere = false;
+      checkedId = null;
+      return;
+    }
+    // Mid-turn on the same tab: keep the last answer.
+    if (status === "working" && id === checkedId) return;
+    checkedId = id;
+    let stale = false;
+    invoke<TermClaude | null>("term_claude", { id }).then(
+      (c) => !stale && (claudeHere = !!c),
+      () => !stale && (claudeHere = false),
+    );
+    return () => (stale = true);
+  });
+
+  // Right-click on a row: rename, switch a Claude session's view, kill.
+  async function rowMenu(e: MouseEvent, s: import("../stores/terminal.svelte").TermSession) {
+    if (s.kind !== "claude-ui") {
+      if (s.server) return;
+      e.preventDefault();
+      const { clientX: x, clientY: y } = e;
+      const c = await invoke<TermClaude | null>("term_claude", { id: s.id }).catch(() => null);
+      ui.showMenu(x, y, [
+        { label: "Rename…", action: () => promptRename(s.id, terminal.displayName(s)) },
+        ...(c
+          ? [
+              {
+                label: c.busy || s.status === "working" ? "Show as chat UI (when Claude is idle)" : "Show as chat UI",
+                action: () => void claudeUi.fromTerminal(s.id),
+                separator: true,
+              },
+            ]
+          : []),
+        { label: "Kill", action: () => terminal.close(s.id), danger: true, separator: true },
+      ]);
+      return;
+    }
     e.preventDefault();
     const cs = claudeUi.get(s.id);
     const sid = cs?.sessionId;
@@ -201,6 +245,19 @@
     >
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="M21 12a9 9 0 1 1-3-6.7" /><path d="M21 3v6h-6" />
+      </svg>
+    </button>
+  {/if}
+  {#if active && (active.kind === "claude-ui" || claudeHere)}
+    <button
+      class="icon-btn"
+      class:on={active.kind === "claude-ui"}
+      title={active.kind === "claude-ui" ? "Show this Claude session as a terminal" : "Show this Claude session as chat UI"}
+      onclick={() => void claudeUi.toggleView(active.id)}
+      aria-label="Switch between chat UI and terminal"
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
       </svg>
     </button>
   {/if}
