@@ -1,6 +1,8 @@
 mod agent_setup;
 mod agent_usage;
 mod bridge;
+mod claude_history;
+mod claude_session;
 mod git;
 mod html_preview;
 mod meter_bridge;
@@ -697,6 +699,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(launch)
         .manage(terminal::TerminalState::default())
+        .manage(claude_session::ClaudeState::default())
         .manage(bridge::Hub::default())
         .manage(remote::Companion::default())
         .manage(FsWatcher::default())
@@ -737,6 +740,8 @@ pub fn run() {
                     f.release_window(window.label());
                 }
                 app.state::<terminal::TerminalState>()
+                    .release_window(window.label());
+                app.state::<claude_session::ClaudeState>()
                     .release_window(window.label());
             }
         })
@@ -801,6 +806,13 @@ pub fn run() {
             terminal::term_write,
             terminal::term_resize,
             terminal::term_close,
+            claude_session::claude_open,
+            claude_session::claude_send,
+            claude_session::claude_close,
+            claude_history::claude_history_list,
+            claude_history::claude_history_read,
+            claude_history::claude_subagents,
+            claude_history::claude_subagent_read,
             servers::server_connect,
             servers::server_cancel,
             servers::server_disconnect,
@@ -833,6 +845,7 @@ pub fn run() {
             // ours).
             if let tauri::RunEvent::Exit = event {
                 remote::shutdown(&app.state::<remote::Companion>());
+                app.state::<claude_session::ClaudeState>().shutdown_all();
                 voice::shutdown();
                 quota::shutdown();
                 if let Some(f) = app.try_state::<std::sync::Arc<server_fs::ServerFs>>() {

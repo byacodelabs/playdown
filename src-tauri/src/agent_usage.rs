@@ -279,7 +279,7 @@ impl FileState {
 }
 
 /// Folder name Claude Code uses for a working directory.
-fn slug(cwd: &str) -> String {
+pub(crate) fn slug(cwd: &str) -> String {
     cwd.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
