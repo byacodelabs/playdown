@@ -115,6 +115,21 @@ fn scan(text: &str, title: &mut Option<String>, custom: &mut Option<String>, pro
     }
 }
 
+/// The start of a long transcript may hold titles the tail lacks. Anything the
+/// tail already gave is newer, so the head only fills what is still empty.
+fn fill_from_head(
+    head: &str,
+    title: &mut Option<String>,
+    custom: &mut Option<String>,
+    prompt: &mut Option<String>,
+) {
+    let (mut t, mut c, mut p) = (None, None, None);
+    scan(head, &mut t, &mut c, &mut p);
+    *title = title.take().or(t);
+    *custom = custom.take().or(c);
+    *prompt = prompt.take().or(p);
+}
+
 /// First real user prompt, for sessions that never got a title.
 fn first_prompt(text: &str) -> Option<String> {
     for line in text.lines() {
@@ -170,7 +185,7 @@ fn summarize(path: &Path, id: &str, size: u64, modified: u64) -> Option<HistSess
     if title.is_none() && custom.is_none() || prompt.is_none() {
         let h = read_range(&mut f, 0, HEAD_SCAN.min(size));
         if from > 0 {
-            scan(&h, &mut title, &mut custom, &mut prompt);
+            fill_from_head(&h, &mut title, &mut custom, &mut prompt);
         }
         head = Some(h);
     }
@@ -352,5 +367,15 @@ mod tests {
         assert!(t.truncated);
         assert_eq!(t.text, "{\"c\":3}\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn head_titles_never_replace_newer_tail_ones() {
+        let head = r#"{"type":"ai-title","aiTitle":"Old"}
+{"type":"last-prompt","lastPrompt":"first ask"}"#;
+        let (mut title, mut custom, mut prompt) = (Some("New".to_string()), None, None);
+        fill_from_head(head, &mut title, &mut custom, &mut prompt);
+        assert_eq!(title.as_deref(), Some("New"), "older head title overwrote the tail's");
+        assert_eq!(prompt.as_deref(), Some("first ask"), "empty field should be filled");
     }
 }

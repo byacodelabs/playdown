@@ -14,15 +14,29 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
+/// A session's stdin, shared so a write never runs under the map lock: a
+/// write can block for a long time when claude is busy and not reading.
+type Stdin = Arc<Mutex<Option<ChildStdin>>>;
+
 struct Proc {
     child: Child,
-    stdin: Option<ChildStdin>,
+    stdin: Stdin,
     window: String,
+    /// Which start this is. The reader of an old process must not remove the
+    /// entry of a newer one that reuses the same id.
+    gen: u64,
 }
+
+static NEXT_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// Where a session's output goes: `(event name, payload)`. The app wires this
+/// to the window; tests collect it.
+type Emit = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
 
 #[derive(Default, Clone)]
 pub struct ClaudeState(Arc<Mutex<HashMap<String, Proc>>>);
@@ -57,7 +71,12 @@ impl ClaudeState {
 /// SIGTERM the group, SIGKILL after a grace period, and always reap it.
 /// `block` waits here (app exit); otherwise a thread does the waiting.
 fn end(mut p: Proc, block: bool) {
-    drop(p.stdin.take());
+    // Close stdin, unless a write is stuck inside it right now: that write
+    // returns an error once the group below is signalled, and the pipe closes
+    // when the last holder lets go. Never wait on the lock here.
+    if let Ok(mut g) = p.stdin.try_lock() {
+        drop(g.take());
+    }
     let mut run = move || {
         let pid = p.child.id();
         signal_tree(pid, false);
@@ -211,16 +230,32 @@ pub fn claude_open(
     model: Option<String>,
     permission_mode: Option<String>,
 ) -> Result<(), String> {
-    if state.0.lock().unwrap().contains_key(&id) {
-        return Ok(());
-    }
     if !std::path::Path::new(&cwd).is_dir() {
         return Err(format!("Folder not found: {cwd}"));
     }
     let args = claude_args(resume.as_deref(), model.as_deref(), permission_mode.as_deref());
     let mut cmd = build_command(&args);
-    cmd.current_dir(&cwd)
-        .stdin(Stdio::piped())
+    cmd.current_dir(&cwd);
+    let emit: Emit = Arc::new(move |event, payload| {
+        let _ = app.emit(event, payload);
+    });
+    spawn_session(state.inner(), &id, window.label(), cmd, emit).map(|_| ())
+}
+
+/// Start `cmd` as session `id` unless one is already running under that id
+/// (returns whether it started one). The check, the spawn and the insert
+/// happen under one lock, so two opens of the same id cannot both spawn. The
+/// process is in the map before the reader thread exists: a process that dies
+/// at once (not on PATH, not logged in) is found, reaped and reported with its
+/// real exit code, and the id can be opened again.
+fn spawn_session(
+    state: &ClaudeState,
+    id: &str,
+    window: &str,
+    mut cmd: Command,
+    emit: Emit,
+) -> Result<bool, String> {
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(unix)]
@@ -228,12 +263,35 @@ pub fn claude_open(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Could not start Claude Code: {e}"))?;
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take().ok_or("no stdout")?;
-    let stderr = child.stderr.take().ok_or("no stderr")?;
+    let gen = NEXT_GEN.fetch_add(1, Ordering::Relaxed);
+    let (stdout, stderr) = {
+        let mut map = state.0.lock().unwrap();
+        if map.contains_key(id) {
+            return Ok(false);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Could not start Claude Code: {e}"))?;
+        let stdin = child.stdin.take();
+        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+            // Cannot happen with piped stdio; do not leave the child running.
+            end(
+                Proc { child, stdin: Arc::new(Mutex::new(stdin)), window: String::new(), gen },
+                false,
+            );
+            return Err("no stdout".into());
+        };
+        map.insert(
+            id.to_string(),
+            Proc {
+                child,
+                stdin: Arc::new(Mutex::new(stdin)),
+                window: window.to_string(),
+                gen,
+            },
+        );
+        (stdout, stderr)
+    };
 
     // stderr: keep the last few KB for the exit report.
     let tail = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -256,9 +314,8 @@ pub fn claude_open(
 
     let out_event = format!("claude://{id}");
     let exit_event = format!("claude-exit://{id}");
-    let st = state.inner().clone();
-    let sid = id.clone();
-    let app2 = app.clone();
+    let st = state.clone();
+    let sid = id.to_string();
     std::thread::spawn(move || {
         let reader = BufReader::with_capacity(1 << 16, stdout);
         for line in reader.lines() {
@@ -266,44 +323,52 @@ pub fn claude_open(
             if line.trim().is_empty() {
                 continue;
             }
-            let _ = app2.emit(&out_event, line);
+            emit(&out_event, serde_json::Value::String(line));
         }
         let _ = err_thread.join();
         // stdout closed: the process ended (or is ending). Reap it here
-        // unless claude_close already took it over.
-        let code = st
-            .0
-            .lock()
-            .unwrap()
-            .remove(&sid)
-            .and_then(|mut p| {
-                drop(p.stdin.take());
-                p.child.wait().ok().and_then(|s| s.code())
-            });
+        // unless claude_close already took it over, or the id now belongs to a
+        // newer process. The map lock is released before waiting.
+        let mine = {
+            let mut map = st.0.lock().unwrap();
+            if map.get(&sid).is_some_and(|p| p.gen == gen) {
+                map.remove(&sid)
+            } else {
+                None
+            }
+        };
+        let code = mine.and_then(|mut p| {
+            if let Ok(mut g) = p.stdin.try_lock() {
+                drop(g.take());
+            }
+            p.child.wait().ok().and_then(|s| s.code())
+        });
         let stderr_tail = String::from_utf8_lossy(&tail.lock().unwrap()).to_string();
-        let _ = app2.emit(
-            &exit_event,
-            serde_json::json!({ "code": code, "stderr": stderr_tail }),
-        );
+        emit(&exit_event, serde_json::json!({ "code": code, "stderr": stderr_tail }));
     });
-
-    state.0.lock().unwrap().insert(
-        id,
-        Proc {
-            child,
-            stdin,
-            window: window.label().to_string(),
-        },
-    );
-    Ok(())
+    Ok(true)
 }
 
-/// Write one stream-json line to a session's stdin.
+/// Write one stream-json line to a session's stdin. Runs off the main thread
+/// and without the map lock: a session that is not reading blocks only its own
+/// write.
 #[tauri::command]
-pub fn claude_send(state: State<'_, ClaudeState>, id: String, line: String) -> Result<(), String> {
-    let mut map = state.0.lock().unwrap();
-    let p = map.get_mut(&id).ok_or("This Claude session is not running.")?;
-    let w = p.stdin.as_mut().ok_or("This Claude session is closing.")?;
+pub async fn claude_send(state: State<'_, ClaudeState>, id: String, line: String) -> Result<(), String> {
+    let stdin = state
+        .0
+        .lock()
+        .unwrap()
+        .get(&id)
+        .map(|p| p.stdin.clone())
+        .ok_or("This Claude session is not running.")?;
+    tauri::async_runtime::spawn_blocking(move || write_line(&stdin, &line))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn write_line(stdin: &Stdin, line: &str) -> Result<(), String> {
+    let mut g = stdin.lock().unwrap();
+    let w = g.as_mut().ok_or("This Claude session is closing.")?;
     let mut data = line.replace('\n', " ");
     data.push('\n');
     w.write_all(data.as_bytes())
@@ -311,12 +376,17 @@ pub fn claude_send(state: State<'_, ClaudeState>, id: String, line: String) -> R
         .map_err(|e| format!("Could not reach Claude Code: {e}"))
 }
 
-/// End a session's process. Harmless when it is already gone.
+/// End a session's process. Harmless when it is already gone. Resolves once the
+/// process is gone and reaped, so a caller may start another on the same
+/// conversation straight after (it would otherwise share the session file with
+/// a process still shutting down).
 #[tauri::command]
-pub fn claude_close(state: State<'_, ClaudeState>, id: String) -> Result<(), String> {
+pub async fn claude_close(state: State<'_, ClaudeState>, id: String) -> Result<(), String> {
     let p = state.0.lock().unwrap().remove(&id);
     if let Some(p) = p {
-        end(p, false);
+        tauri::async_runtime::spawn_blocking(move || end(p, true))
+            .await
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -379,8 +449,9 @@ mod tests {
         end(
             Proc {
                 child,
-                stdin,
+                stdin: Arc::new(Mutex::new(stdin)),
                 window: "main".into(),
+                gen: 0,
             },
             true,
         );
@@ -388,5 +459,104 @@ mod tests {
         // SAFETY: probing a pid with signal 0.
         let alive = unsafe { libc::kill(grandchild, 0) } == 0;
         assert!(!alive, "background child survived");
+    }
+
+    // ---- start / reap / write, with a stand-in process ---------------------
+
+    #[cfg(unix)]
+    fn sh(script: &str) -> Command {
+        let mut c = Command::new("/bin/sh");
+        c.arg("-c").arg(script);
+        c
+    }
+
+    /// An `Emit` that collects `(event, payload)` on a channel.
+    #[cfg(unix)]
+    fn collector() -> (Emit, std::sync::mpsc::Receiver<(String, serde_json::Value)>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let emit: Emit = Arc::new(move |e, v| {
+            let _ = tx.lock().unwrap().send((e.to_string(), v));
+        });
+        (emit, rx)
+    }
+
+    /// Wait for the `claude-exit://` event; returns the lines seen before it
+    /// and its payload.
+    #[cfg(unix)]
+    fn wait_exit(
+        rx: &std::sync::mpsc::Receiver<(String, serde_json::Value)>,
+    ) -> (Vec<String>, serde_json::Value) {
+        let mut lines = vec![];
+        loop {
+            let (ev, v) = rx.recv_timeout(Duration::from_secs(10)).expect("no exit event");
+            if ev.starts_with("claude-exit://") {
+                return (lines, v);
+            }
+            lines.push(v.as_str().unwrap_or("").to_string());
+        }
+    }
+
+    /// A process that dies at once (as when `claude` is not on PATH) is reaped,
+    /// its real exit code is reported, and the same id can be opened again.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_that_exits_at_once_is_reaped_and_the_id_reusable() {
+        let state = ClaudeState::default();
+        for round in 0..20 {
+            let (emit, rx) = collector();
+            assert!(spawn_session(&state, "a", "main", sh("echo $$; exit 127"), emit).unwrap());
+            let (lines, exit) = wait_exit(&rx);
+            assert_eq!(exit["code"], 127, "round {round}: real exit code lost");
+            let pid: i32 = lines[0].trim().parse().unwrap();
+            // The exit event follows wait(), so the pid must be gone, not a zombie.
+            // SAFETY: probing a pid with signal 0.
+            assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "round {round}: not reaped");
+            assert!(state.0.lock().unwrap().is_empty(), "round {round}: entry left behind");
+        }
+        let (emit, rx) = collector();
+        assert!(spawn_session(&state, "a", "main", sh("exit 3"), emit).unwrap());
+        assert_eq!(wait_exit(&rx).1["code"], 3);
+    }
+
+    /// Two opens of one id never both spawn.
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_opens_of_one_id_start_one_process() {
+        let state = ClaudeState::default();
+        let started: usize = (0..8)
+            .map(|_| {
+                let st = state.clone();
+                std::thread::spawn(move || {
+                    spawn_session(&st, "same", "main", sh("sleep 30"), collector().0).unwrap()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap() as usize)
+            .sum();
+        assert_eq!(started, 1);
+        assert_eq!(state.0.lock().unwrap().len(), 1);
+        state.shutdown_all();
+    }
+
+    /// A session that is not reading blocks only its own write: the map lock
+    /// stays free, and ending the session releases the stuck writer.
+    #[cfg(unix)]
+    #[test]
+    fn a_stuck_write_does_not_hold_the_map_lock() {
+        let state = ClaudeState::default();
+        assert!(spawn_session(&state, "busy", "main", sh("sleep 30"), collector().0).unwrap());
+        let stdin = state.0.lock().unwrap().get("busy").unwrap().stdin.clone();
+        // Far more than a pipe holds; `sleep` never reads it.
+        let big = "x".repeat(4 << 20);
+        let writer = std::thread::spawn(move || write_line(&stdin, &big));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!writer.is_finished(), "write should be blocked");
+        // The map is usable meanwhile (this is what froze the app before).
+        assert!(state.0.try_lock().is_ok(), "map lock held during a write");
+        let p = state.0.lock().unwrap().remove("busy").unwrap();
+        end(p, true);
+        assert!(writer.join().unwrap().is_err());
     }
 }
