@@ -67,33 +67,69 @@ impl ClaudeState {
     }
 }
 
-/// End a process: close stdin (claude exits on EOF between turns), then
-/// SIGTERM the group, SIGKILL after a grace period, and always reap it.
-/// `block` waits here (app exit); otherwise a thread does the waiting.
-fn end(mut p: Proc, block: bool) {
+/// End a process and everything it started: close stdin (claude exits on EOF
+/// between turns), SIGTERM the group, give it a grace period, SIGKILL whatever
+/// is left of the group, and always reap the leader. Returns its exit code.
+/// Used both when a session is closed and when claude exits by itself (it may
+/// leave children behind: MCP servers, hooks). `block` waits here (app exit);
+/// otherwise a thread does the waiting.
+fn end(p: Proc, block: bool) {
+    if block {
+        reap(p);
+    } else {
+        std::thread::spawn(move || {
+            reap(p);
+        });
+    }
+}
+
+fn reap(mut p: Proc) -> Option<i32> {
     // Close stdin, unless a write is stuck inside it right now: that write
     // returns an error once the group below is signalled, and the pipe closes
     // when the last holder lets go. Never wait on the lock here.
     if let Ok(mut g) = p.stdin.try_lock() {
         drop(g.take());
     }
-    let mut run = move || {
-        let pid = p.child.id();
-        signal_tree(pid, false);
-        let give_up = Instant::now() + Duration::from_millis(1500);
-        while Instant::now() < give_up && matches!(p.child.try_wait(), Ok(None)) {
-            std::thread::sleep(Duration::from_millis(20));
+    let pid = p.child.id();
+    // Signal the group even when the leader is already gone: its children may
+    // live on. Until the leader is reaped its pid is not free; after that the
+    // pid stays the group id while any member lives, so it cannot be reused by
+    // anything else (and the final kill below only runs while a member lives).
+    signal_tree(pid, false);
+    let give_up = Instant::now() + Duration::from_millis(1500);
+    let mut status = None;
+    while Instant::now() < give_up {
+        if status.is_none() {
+            status = p.child.try_wait().ok().flatten();
         }
-        if matches!(p.child.try_wait(), Ok(None)) {
-            signal_tree(pid, true);
-            let _ = p.child.kill();
+        if status.is_some() && !group_alive(pid) {
+            break;
         }
-        let _ = p.child.wait();
-    };
-    if block {
-        run();
-    } else {
-        std::thread::spawn(run);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // What is still there now ignored SIGTERM, or the leader hung.
+    if status.is_none() || group_alive(pid) {
+        signal_tree(pid, true);
+    }
+    if status.is_none() {
+        let _ = p.child.kill();
+        status = p.child.wait().ok();
+    }
+    status.and_then(|s| s.code())
+}
+
+/// Is anything of this session's process group still running? (Only meaningful
+/// on unix; the leader's pid is the group id. Windows kills the tree at once.)
+fn group_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 only probes the group.
+        unsafe { libc::killpg(pid as i32, 0) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
     }
 }
 
@@ -337,12 +373,8 @@ fn spawn_session(
                 None
             }
         };
-        let code = mine.and_then(|mut p| {
-            if let Ok(mut g) = p.stdin.try_lock() {
-                drop(g.take());
-            }
-            p.child.wait().ok().and_then(|s| s.code())
-        });
+        // reap() also ends what claude started and left running.
+        let code = mine.and_then(reap);
         let stderr_tail = String::from_utf8_lossy(&tail.lock().unwrap()).to_string();
         emit(&exit_event, serde_json::json!({ "code": code, "stderr": stderr_tail }));
     });
@@ -558,5 +590,43 @@ mod tests {
         let p = state.0.lock().unwrap().remove("busy").unwrap();
         end(p, true);
         assert!(writer.join().unwrap().is_err());
+    }
+
+    /// When claude exits by itself, what it started must not outlive it, even
+    /// a child that ignores SIGTERM.
+    #[cfg(unix)]
+    #[test]
+    fn children_left_behind_by_a_self_exit_are_killed() {
+        let state = ClaudeState::default();
+        let (emit, rx) = collector();
+        // The leader prints the pid of a TERM-proof child (own stdio, so it
+        // does not hold our pipe open) and exits at once.
+        let script = "trap '' TERM; (trap '' TERM; exec sleep 60) >/dev/null 2>&1 </dev/null & echo $!; exit 0";
+        assert!(spawn_session(&state, "orphan", "main", sh(script), emit).unwrap());
+        let (lines, exit) = wait_exit(&rx);
+        assert_eq!(exit["code"], 0);
+        let child: i32 = lines[0].trim().parse().unwrap();
+        // It was killed before the exit event; init may take a moment to reap it.
+        let gone = (0..50).any(|_| {
+            // SAFETY: probing a pid with signal 0.
+            let dead = unsafe { libc::kill(child, 0) } == -1;
+            if !dead {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            dead
+        });
+        assert!(gone, "child outlived its session");
+    }
+
+    /// A normal self-exit with nothing left behind does not wait for the grace period.
+    #[cfg(unix)]
+    #[test]
+    fn a_clean_self_exit_is_not_delayed() {
+        let state = ClaudeState::default();
+        let (emit, rx) = collector();
+        let t = Instant::now();
+        assert!(spawn_session(&state, "clean", "main", sh("exit 0"), emit).unwrap());
+        assert_eq!(wait_exit(&rx).1["code"], 0);
+        assert!(t.elapsed() < Duration::from_millis(800), "took {:?}", t.elapsed());
     }
 }
