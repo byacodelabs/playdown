@@ -189,12 +189,24 @@ fn fitting_depth(root: &Path, max: usize) -> u32 {
 }
 
 fn tree_with_limit(p: &Path, max: usize) -> TreeResult {
-    let depth = fitting_depth(p, max);
-    // The levels were counted with the same rules, so the build below reads
-    // about `max` entries (only the top level can exceed it, and it is kept).
-    let mut w = Walk { left: usize::MAX, cut: false };
-    let nodes = build_tree(p, depth, &mut w).unwrap_or_default();
-    TreeResult { nodes, truncated: w.cut }
+    build_capped(p, fitting_depth(p, max), max)
+}
+
+/// Build to `depth`, spending at most `max` entries. `fitting_depth` counted
+/// the levels with the same rules, so the budget only runs out if the folder
+/// grew between the two passes; then fall back to the top level alone, which
+/// is always shown (so it may exceed `max`).
+fn build_capped(p: &Path, depth: u32, max: usize) -> TreeResult {
+    let left = if depth <= 1 { usize::MAX } else { max };
+    let mut w = Walk { left, cut: false };
+    match build_tree(p, depth, &mut w) {
+        Some(nodes) => TreeResult { nodes, truncated: w.cut },
+        None => {
+            let mut top = Walk { left: usize::MAX, cut: false };
+            let nodes = build_tree(p, 1, &mut top).unwrap_or_default();
+            TreeResult { nodes, truncated: true }
+        }
+    }
 }
 
 /// Runs off the main thread: a big folder must not freeze the window.
@@ -891,6 +903,25 @@ mod tree_tests {
         assert!(t.truncated);
         let names: Vec<_> = t.nodes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["a", "b", "c"]);
+        fs::remove_dir_all(&d).ok();
+    }
+
+    /// The budget really stops the walk (the folder grew after it was counted):
+    /// the result falls back to the top level instead of reading everything.
+    #[test]
+    fn budget_is_enforced_when_the_folder_outgrows_the_count() {
+        let d = std::env::temp_dir().join(format!("pd-tree-grew-{}", std::process::id()));
+        for repo in ["a", "b", "c"] {
+            for i in 0..40 {
+                touch(&d.join(format!("{repo}/src/f{i}.md")));
+            }
+        }
+        // Full depth asked for, budget far below the folder's size.
+        let t = build_capped(&d, u32::MAX, 20);
+        assert!(t.truncated);
+        let names: Vec<_> = t.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        assert!(t.nodes.iter().all(|n| n.children.as_ref().is_some_and(|c| c.is_empty())));
         fs::remove_dir_all(&d).ok();
     }
 }
