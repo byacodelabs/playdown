@@ -118,6 +118,8 @@ class Settings {
   /** Ready info from the running companion (not persisted). */
   companion = $state<{
     urls: { url: string; kind: string; qr: string | null }[];
+    /** Its version, from the ready line ("0.3.0"); null if it did not say. */
+    version: string | null;
   } | null>(null);
   /** Remote is on but the companion binary isn't installed (bridge-only). */
   companionMissing = $state(false);
@@ -421,7 +423,8 @@ class Settings {
       extraArgs: this.remoteArgs.trim() || null,
       restart,
     });
-    this.companion = { urls: JSON.parse(line).urls ?? [] };
+    const ready = JSON.parse(line);
+    this.companion = { urls: ready.urls ?? [], version: ready.version ?? null };
   }
 
   async setRemoteAccess(v: boolean) {
@@ -564,7 +567,8 @@ export const settings = new Settings();
 void listen<string>("remote://companion", (e) => {
   if (!settings.remoteAccess) return;
   try {
-    settings.companion = { urls: JSON.parse(e.payload).urls ?? [] };
+    const next = JSON.parse(e.payload);
+    settings.companion = { urls: next.urls ?? [], version: next.version ?? settings.companion?.version ?? null };
   } catch {
     /* malformed line - keep the last good QR */
   }

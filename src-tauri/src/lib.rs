@@ -848,6 +848,7 @@ pub fn run() {
             bridge::bridge_disconnect,
             remote::remote_companion_installed,
             remote::remote_companion_install,
+            remote::remote_companion_check_update,
             remote::remote_companion_running,
             remote::remote_companion_start,
             remote::remote_companion_stop
