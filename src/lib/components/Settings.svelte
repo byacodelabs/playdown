@@ -471,6 +471,50 @@
       installing = false;
     }
   }
+  // Update: asked only on a click (Playdown checks nothing on its own). The
+  // same installer fetches the newest release; the restart that follows mints
+  // a new token, so phones need the new QR.
+  let companionUpdate = $state<{ latest: string; newer: boolean } | null>(null);
+  let checkingUpdate = $state(false);
+  let updating = $state(false);
+  async function checkCompanionUpdate() {
+    checkingUpdate = true;
+    phoneError = "";
+    try {
+      companionUpdate = await invoke<{ latest: string; newer: boolean }>("remote_companion_check_update", {
+        current: settings.companion?.version ?? null,
+      });
+      if (!companionUpdate.newer) ui.flash(`playdown-remote is up to date (v${companionUpdate.latest}).`, "ok", 3000);
+    } catch (e) {
+      phoneError = `Could not check for an update: ${e}`;
+    } finally {
+      checkingUpdate = false;
+    }
+  }
+  async function updateCompanion() {
+    updating = true;
+    phoneError = "";
+    try {
+      // If the install fails, the running companion is untouched.
+      await invoke<string>("remote_companion_install");
+      try {
+        await settings.tryStartCompanion(true); // start the new binary
+      } catch (e) {
+        // The old one is already stopped: offer "Start again", not a dead QR.
+        settings.companion = null;
+        settings.companionStopped = true;
+        throw e;
+      }
+      companionUpdate = null;
+      qrTab = 0;
+      const v = settings.companion?.version;
+      ui.flash(`playdown-remote updated${v ? ` to v${v}` : ""}. Scan the new QR on your phone.`, "ok", 4000);
+    } catch (e) {
+      phoneError = `Update failed: ${e}`;
+    } finally {
+      updating = false;
+    }
+  }
   /** Which Copy button just copied (its label reads "Copied" briefly). */
   let copied = $state("");
   function copyFor(key: string, text: string) {
@@ -1022,6 +1066,28 @@
               ? "Works from anywhere — both devices on Tailscale."
               : "Phone must be on the same Wi-Fi."} New link on every start.
           </p>
+        {/if}
+        <div class="setting-row">
+          <span>
+            playdown-remote
+            <span class="muted-inline">
+              {settings.companion.version ? `v${settings.companion.version}` : "version unknown"}{companionUpdate?.newer
+                ? ` · v${companionUpdate.latest} available`
+                : ""}
+            </span>
+          </span>
+          {#if companionUpdate?.newer}
+            <button class="btn-primary" class:busy={updating} disabled={updating} onclick={updateCompanion}>
+              {updating ? "Updating…" : `Update to v${companionUpdate.latest}`}
+            </button>
+          {:else}
+            <button class="btn-secondary" class:busy={checkingUpdate} disabled={checkingUpdate} onclick={checkCompanionUpdate}>
+              {checkingUpdate ? "Checking…" : "Check for update"}
+            </button>
+          {/if}
+        </div>
+        {#if companionUpdate?.newer}
+          <p class="muted small">Updating restarts the companion, so phones need the new QR or link.</p>
         {/if}
         <div class="setting-row">
           <span>Companion arguments <span class="muted-inline">(optional, e.g. --telegram …)</span></span>

@@ -87,7 +87,10 @@ pub fn remote_companion_installed() -> bool {
 const INSTALLER: &str =
     "curl -fsSL https://raw.githubusercontent.com/z-alamsyah/playdown-remote/main/install.sh | sh";
 
-/// Install the companion; Ok = the installer's "Installed ..." line.
+/// Install (or update to) the latest companion; Ok = the installer's
+/// "Installed ..." line. Replacing the binary of a running companion is safe:
+/// the installer unlinks the old file first, so the running one keeps its copy
+/// until Settings restarts it.
 #[cfg(unix)]
 #[tauri::command]
 pub async fn remote_companion_install() -> Result<String, String> {
@@ -104,10 +107,97 @@ pub async fn remote_companion_install() -> Result<String, String> {
             .lines()
             .find(|l| l.starts_with("Installed"))
             .unwrap_or("Installed");
+        // The installer picks /usr/local/bin when it can write there, while
+        // Playdown looks in ~/.local/bin first: an older copy there would keep
+        // running. Say so rather than report a success that changes nothing.
+        if let (Some(wrote), Some(runs)) = (installed_path(line), find_binary()) {
+            if !same_file(&wrote, &runs) {
+                return Err(format!(
+                    "{line}, but Playdown starts {} (found first). Remove that copy to use the new one.",
+                    runs.display()
+                ));
+            }
+        }
         Ok(line.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Where the installer's "Installed playdown-remote vX → /path" line put it.
+#[cfg(unix)]
+fn installed_path(line: &str) -> Option<std::path::PathBuf> {
+    let path = line.split_once('→')?.1.trim();
+    (!path.is_empty()).then(|| path.into())
+}
+
+#[cfg(unix)]
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// The newest companion release on GitHub. Asked only when the user clicks
+/// "Check for update" in Settings: Playdown never checks on its own.
+#[cfg(unix)]
+const LATEST_RELEASE: &str = "https://api.github.com/repos/z-alamsyah/playdown-remote/releases/latest";
+
+#[derive(serde::Serialize)]
+pub struct CompanionUpdate {
+    /// The newest release, as "0.3.0".
+    latest: String,
+    /// Newer than `current` (or `current` is not known).
+    newer: bool,
+}
+
+/// Compare the running companion's version (from its ready line) with the
+/// newest release.
+#[cfg(unix)]
+#[tauri::command]
+pub async fn remote_companion_check_update(current: Option<String>) -> Result<CompanionUpdate, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = Command::new("curl");
+        cmd.args(["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json", LATEST_RELEASE]);
+        let out = crate::proc::run(&mut cmd, std::time::Duration::from_secs(20))?;
+        if !out.status.success() {
+            return Err(crate::proc::failure_text(&out));
+        }
+        let release: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+        let tag = release["tag_name"].as_str().ok_or("GitHub sent no release tag")?;
+        let latest = tag.trim_start_matches('v').to_string();
+        let newer = current.as_deref().is_none_or(|c| is_newer(&latest, c));
+        Ok(CompanionUpdate { latest, newer })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+pub async fn remote_companion_check_update(current: Option<String>) -> Result<CompanionUpdate, String> {
+    let _ = current;
+    Err("The companion is for macOS and Linux.".into())
+}
+
+/// Is version `a` newer than `b`? Dotted numbers compared as numbers
+/// ("0.10.0" is newer than "0.9.9"); a leading "v" and anything after "-" or
+/// "+" are ignored, and a missing part counts as 0.
+#[cfg(unix)]
+fn is_newer(a: &str, b: &str) -> bool {
+    let parts = |v: &str| -> Vec<u64> {
+        let core = v.trim().trim_start_matches('v').split(['-', '+']).next().unwrap_or("");
+        core.split('.').map(|p| p.parse().unwrap_or(0)).collect()
+    };
+    let (a, b) = (parts(a), parts(b));
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y {
+            return x > y;
+        }
+    }
+    false
 }
 
 #[cfg(not(unix))]
@@ -252,5 +342,33 @@ pub fn remote_companion_start(
                 err
             })
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newer_versions_compare_as_numbers() {
+        assert!(is_newer("0.3.0", "0.2.9"));
+        assert!(is_newer("0.10.0", "0.9.9"));
+        assert!(is_newer("1.0.0", "0.99.99"));
+        assert!(is_newer("0.3.1", "0.3"));
+        assert!(!is_newer("0.3.0", "0.3.0"));
+        assert!(!is_newer("v0.3.0", "0.3.0"));
+        assert!(!is_newer("0.3", "0.3.0"));
+        assert!(!is_newer("0.2.9", "0.3.0"));
+        assert!(!is_newer("0.3.0-rc.1", "0.3.0"));
+    }
+
+    #[test]
+    fn the_installer_line_says_where_it_put_the_binary() {
+        assert_eq!(
+            installed_path("Installed playdown-remote v0.3.0 → /Users/me/.local/bin/playdown-remote"),
+            Some("/Users/me/.local/bin/playdown-remote".into())
+        );
+        assert_eq!(installed_path("Installed"), None);
+        assert_eq!(installed_path("Installed playdown-remote v0.3.0 → "), None);
     }
 }
