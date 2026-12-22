@@ -666,7 +666,7 @@ export class ChatModel {
   // ---- history -------------------------------------------------------------
 
   /** Where a session forked from this message would start: the last reply before it
-   *  (`at`; none when this is the first message). Null if the message is not found. */
+   *  (`at`; none when this is the first message). Null if that reply is not loaded. */
   forkPoint(turnKey: string): { at?: string } | null {
     const i = this.turns.findIndex((t) => t.key === turnKey);
     if (i < 0) return null;
@@ -674,7 +674,7 @@ export class ChatModel {
       const u = this.turns[j].lastUuid;
       if (u) return { at: u };
     }
-    return {};
+    return this.truncated ? null : {};
   }
 
   /** Keep the conversation up to the reply `uuid` (a fork starts there). */

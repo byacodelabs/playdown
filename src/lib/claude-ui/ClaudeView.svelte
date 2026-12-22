@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, setContext, tick } from "svelte";
   import { terminal } from "../stores/terminal.svelte";
-  import { ui } from "../stores/ui.svelte";
+  import type { MenuItem } from "../stores/ui.svelte";
   import { copyText } from "../tauri/clipboard";
   import { claudeUi } from "./store.svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -39,15 +39,16 @@
     session.draft = "";
   });
 
-  /** Right-click on one of your messages. */
-  function messageMenu(e: MouseEvent, key: string, text: string) {
-    // A link or a path in the message keeps its own menu.
-    if ((e.target as HTMLElement).closest("a, code")) return;
-    e.preventDefault();
-    ui.showMenu(e.clientX, e.clientY, [
-      { label: "Fork session from here", action: () => session && void claudeUi.forkFrom(session, key) },
+  /** Right-click on one of your messages: what to offer for it. */
+  function messageItems(el: HTMLElement): MenuItem[] {
+    const key = el.closest<HTMLElement>(".cu-user")?.dataset.turn;
+    const turn = key ? session?.chat.turns.find((t) => t.key === key) : undefined;
+    if (!session || !turn?.user) return [];
+    const { text } = turn.user;
+    return [
+      { label: "Fork session from here", action: () => void claudeUi.forkFrom(session, turn.key) },
       { label: "Copy message", action: () => void copyText(text) },
-    ]);
+    ];
   }
   /** Following new output (kept at the bottom as it arrives). */
   let stick = $state(true);
@@ -165,7 +166,7 @@
   class:focused={layout !== "" && focused}
   style={layout}
   onpointerdown={() => terminal.setActive(id)}
-  use:chatLinks={() => session?.cwd ?? ""}
+  use:chatLinks={{ cwd: () => session?.cwd ?? "", messageItems }}
 >
   {#if lightbox}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -215,7 +216,7 @@
                 <div class="cu-cmdline">{t.user.text}</div>
               {:else if t.user}
                 {@const att = splitAttached(t.user.text)}
-                <div class="cu-user" data-turn={t.key} oncontextmenu={(e) => messageMenu(e, t.key, t.user?.text ?? "")}>
+                <div class="cu-user" data-turn={t.key}>
                   {#if t.user.pics?.length || att.files.length || t.user.images}
                     <div class="cu-atts">
                       {#each t.user.pics ?? [] as pic, n (n)}

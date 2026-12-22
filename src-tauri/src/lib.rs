@@ -249,7 +249,8 @@ fn resolve_path(raw: &str, base: Option<&str>) -> Option<PathInfo> {
     } else if Path::new(raw).is_absolute() {
         PathBuf::from(raw)
     } else {
-        PathBuf::from(base?).join(raw)
+        // An empty base would mean the folder the app itself runs in.
+        PathBuf::from(base.filter(|b| !b.trim().is_empty())?).join(raw)
     };
     let meta = fs::metadata(&full).ok()?;
     Some(PathInfo { path: full.to_string_lossy().into_owned(), dir: meta.is_dir() })
@@ -990,6 +991,9 @@ mod tree_tests {
         assert_eq!(resolve_path("nope/x.md", Some(&base)), None);
         assert_eq!(resolve_path("", Some(&base)), None);
         assert_eq!(resolve_path("src/a.md", None), None);
+        // an empty base is no base, also for a file that exists where the tests run
+        assert!(Path::new("Cargo.toml").exists());
+        assert_eq!(resolve_path("Cargo.toml", Some("")), None);
         fs::remove_dir_all(&d).ok();
     }
 }

@@ -59,14 +59,19 @@ function wordAt(x: number, y: number): string {
   return s.slice(a, b);
 }
 
+/** The selected text, if the pointer is on it. */
+function selectionAt(el: HTMLElement): string {
+  const sel = window.getSelection();
+  return sel && !sel.isCollapsed && sel.containsNode(el, true) ? sel.toString() : "";
+}
+
 /** What is under the pointer: the selection if the pointer is on it, else a link,
  *  an inline code span, or the word itself. */
 export function targetAt(e: MouseEvent): LinkTarget | null {
   const el = e.target as HTMLElement | null;
   if (!el || !el.closest || el.closest("input, textarea, [contenteditable]")) return null;
-  const sel = window.getSelection();
-  const picked = sel && !sel.isCollapsed ? sel.toString() : "";
-  if (picked && picked.length <= MAX && el.nodeType === 1 && sel!.containsNode(el, true)) {
+  const picked = selectionAt(el);
+  if (picked && picked.length <= MAX) {
     const t = asTarget(picked, true);
     if (t) return t;
   }
@@ -83,15 +88,16 @@ export function targetAt(e: MouseEvent): LinkTarget | null {
 
 type PathInfo = { path: string; dir: boolean };
 
-/** Answers for paths already asked about: a hit stays, a miss is asked again after a few
- *  seconds (the file may be created meanwhile). */
+/** Answers for paths already asked about, for a few seconds: a file can be created or
+ *  deleted meanwhile. */
+const SEEN_MS = 5000;
 const seen = new Map<string, { at: number; info: PathInfo | null }>();
 
 async function resolve(raw: string, cwd: string): Promise<PathInfo | null> {
   if (isRemote(cwd)) return null;
   const key = `${cwd}\0${raw}`;
   const hit = seen.get(key);
-  if (hit && (hit.info || Date.now() - hit.at < 5000)) return hit.info;
+  if (hit && Date.now() - hit.at < SEEN_MS) return hit.info;
   const info = await invoke<PathInfo | null>("path_info", { path: raw, base: cwd }).catch(() => null);
   if (seen.size > 500) seen.clear();
   seen.set(key, { at: Date.now(), info });
@@ -128,8 +134,8 @@ export async function follow(t: LinkTarget, cwd: string) {
   else if (strong(t.raw)) ui.flash(`Not found on this computer: ${t.raw}`, "error", 2500);
 }
 
-/** Right-click menu for a target (nothing when a path does not exist). */
-export async function menuFor(t: LinkTarget, cwd: string): Promise<MenuItem[]> {
+/** Menu items for a target (none when a path does not exist). */
+async function menuFor(t: LinkTarget, cwd: string): Promise<MenuItem[]> {
   if (t.kind === "url") {
     return [
       { label: "Open in Browser", action: () => openLink(t.url) },
@@ -137,18 +143,22 @@ export async function menuFor(t: LinkTarget, cwd: string): Promise<MenuItem[]> {
     ];
   }
   const info = await resolve(t.raw, cwd);
-  if (!info) {
-    if (strong(t.raw)) ui.flash(`Not found on this computer: ${t.raw}`, "error", 2500);
-    return [];
-  }
+  if (!info) return [];
   return [
     { label: REVEAL_LABEL, action: () => reveal(info.path) },
     { label: "Copy Path", action: () => void copyText(info.path) },
   ];
 }
 
+export interface ChatLinksOptions {
+  /** The session's folder. */
+  cwd: () => string;
+  /** Items for the message under the pointer, shown below those of a link or path in it. */
+  messageItems: (el: HTMLElement) => MenuItem[];
+}
+
 /** Click and right-click handling for a chat transcript: attach to its container. */
-export function chatLinks(node: HTMLElement, getCwd: () => string) {
+export function chatLinks(node: HTMLElement, { cwd, messageItems }: ChatLinksOptions) {
   function onClick(e: MouseEvent) {
     const a = (e.target as HTMLElement | null)?.closest?.("a");
     // A link never navigates the app window.
@@ -158,22 +168,28 @@ export function chatLinks(node: HTMLElement, getCwd: () => string) {
       if (t) {
         e.preventDefault();
         e.stopPropagation(); // not also a click on the card or button underneath
-        void follow(t, getCwd());
+        void follow(t, cwd());
       }
       return;
     }
     const href = a?.getAttribute("href") ?? "";
     if (/^https?:\/\//i.test(href)) openLink(href);
   }
-  function onContext(e: MouseEvent) {
+  // One menu for all of it. Whether a path exists is known only after asking, too late to
+  // let the system's own menu through: so there is always at least "Copy".
+  async function onContext(e: MouseEvent) {
+    const el = e.target as HTMLElement;
     const t = targetAt(e);
-    if (!t) return;
+    const own = messageItems(el);
+    if (!t && !own.length) return; // the system's menu
     e.preventDefault();
     e.stopPropagation();
     const { clientX: x, clientY: y } = e;
-    void menuFor(t, getCwd()).then((items) => {
-      if (items.length) ui.showMenu(x, y, items);
-    });
+    const picked = selectionAt(el);
+    const items = [...(t ? await menuFor(t, cwd()) : []), ...own];
+    const copy = picked || (items.length || t?.kind !== "path" ? "" : t.raw);
+    if (copy) items.unshift({ label: "Copy", action: () => void copyText(copy) });
+    ui.showMenu(x, y, items);
   }
   node.addEventListener("click", onClick, true);
   node.addEventListener("contextmenu", onContext);

@@ -59,7 +59,7 @@ export class ClaudeUiSession {
   private pendingErr = new Map<string, (message: string) => void>();
 
   /** Text to put in the composer when the view opens (a forked message). */
-  draft = "";
+  draft = $state("");
   /** A session forked from another: where it starts (nothing before `at` is kept out). */
   private fork: { id: string; at: string } | null;
 
@@ -107,14 +107,15 @@ export class ClaudeUiSession {
     this.hooks.status(this.status);
   }
 
-  /** Show a past session's transcript (the process starts on first send). */
+  /** Show a past session's transcript (the process starts on first send). `title` stands
+   *  until Claude Code has one of its own; only a rename by hand stays for good. */
   async loadHistory(title?: string) {
-    const from = this.fork?.id ?? this.resumeId;
-    if (!from) return;
     if (title) {
       this.titled = true;
       this.hooks.title(title);
     }
+    const from = this.fork?.id ?? this.resumeId;
+    if (!from) return;
     this.loading = true;
     try {
       const t = await invoke<{ text: string; truncated: boolean }>("claude_history_read", {
