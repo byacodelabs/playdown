@@ -5,7 +5,7 @@
   import { copyText } from "../tauri/clipboard";
   import { claudeUi } from "./store.svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
-  import { fmtDuration, localReply, splitAttached } from "./tools";
+  import { dayBreak, fmtClock, fmtDuration, fmtFull, localReply, splitAttached } from "./tools";
   import Rows from "./Rows.svelte";
   import PermissionCard from "./PermissionCard.svelte";
   import Composer from "./Composer.svelte";
@@ -196,8 +196,10 @@
             <div class="cu-faint">Type a message below. Claude Code runs on this computer with your usual settings.</div>
           </div>
         {/if}
-        {#each session.chat.turns as t (t.key)}
+        {#each session.chat.turns as t, i (t.key)}
           {@const lr = localReply(t)}
+          {@const brk = dayBreak(session.chat.turns[i - 1]?.at ?? session.chat.turns[i - 1]?.endAt, t.at ?? t.endAt)}
+          {#if brk}<div class="cu-divider cu-day"><span>{brk}</span></div>{/if}
           <div class="cu-turn">
             {#if lr?.label}
               <div class="cu-divider" title={lr.text}><span>{lr.label}</span></div>
@@ -230,11 +232,17 @@
                   {/if}
                   {att.body}
                 </div>
+                {#if t.at}<div class="cu-time" title={fmtFull(t.at)}>{fmtClock(t.at)}</div>{/if}
               {/if}
               <Rows rows={t.rows} {session} />
             {/if}
-            {#if t.done && t.result?.durationMs && !lr}
-              <div class="cu-turn-meta">{fmtDuration(t.result.durationMs)}{t.result.costUsd ? ` · $${t.result.costUsd.toFixed(2)} total` : ""}</div>
+            {#if t.done && !lr}
+              {@const parts = [
+                t.endAt ? fmtClock(t.endAt) : "",
+                t.result?.durationMs ? fmtDuration(t.result.durationMs) : "",
+                t.result?.durationMs && t.result.costUsd ? `$${t.result.costUsd.toFixed(2)} total` : "",
+              ].filter(Boolean)}
+              {#if parts.length}<div class="cu-turn-meta" title={t.endAt ? fmtFull(t.endAt) : undefined}>{parts.join(" · ")}</div>{/if}
             {/if}
           </div>
         {/each}

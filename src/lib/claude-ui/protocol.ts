@@ -30,6 +30,8 @@ export interface Line extends Json {
   type?: string;
   subtype?: string;
   uuid?: string;
+  /** ISO time the CLI wrote the line (stream lines and transcript rows both have it). */
+  timestamp?: string;
   session_id?: string;
   parent_tool_use_id?: string | null;
   message?: ApiMessage;

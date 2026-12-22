@@ -59,6 +59,15 @@ export interface Turn {
   result?: { costUsd?: number; durationMs?: number; isError?: boolean };
   /** The CLI's id of the last reply line in this turn: a place to fork a session from. */
   lastUuid?: string;
+  /** When the message was sent, and when the newest reply line of the turn was written (ms). */
+  at?: number;
+  endAt?: number;
+}
+
+/** A line's ISO `timestamp` as ms, or undefined. */
+function stamp(v: unknown): number | undefined {
+  const n = typeof v === "string" ? Date.parse(v) : NaN;
+  return Number.isFinite(n) ? n : undefined;
 }
 
 let keySeq = 0;
@@ -268,7 +277,7 @@ export class ChatModel {
     const name = /^\/([\w:-]+)(\s|$)/.exec(text)?.[1];
     const command = name && (!this.commands.length || this.commands.some((c) => c.name === name)) ? `/${name}` : undefined;
     this.stopRequested = false;
-    this.turns.push({ key: nextKey(), user: { text, images: pics.length, command, pics: pics.slice(0, MAX_PICS) }, rows: [], done: false });
+    this.turns.push({ key: nextKey(), user: { text, images: pics.length, command, pics: pics.slice(0, MAX_PICS) }, rows: [], done: false, at: Date.now() });
     this.busy = true;
   }
 
@@ -384,7 +393,11 @@ export class ChatModel {
     const parent = line.parent_tool_use_id ?? null;
     const list = this.target(parent);
     const blocks = Array.isArray(msg.content) ? msg.content : [];
-    if (!parent && line.uuid) this.lastTurn().lastUuid = line.uuid;
+    if (!parent) {
+      const turn = this.lastTurn();
+      if (line.uuid) turn.lastUuid = line.uuid;
+      turn.endAt = stamp(line.timestamp) ?? (live ? Date.now() : turn.endAt);
+    }
     for (const b of blocks) {
       let existing: Row | undefined;
       if (live && !parent && msg.id) {
@@ -450,11 +463,11 @@ export class ChatModel {
       .map((b: any) => ({ mediaType: b.source.media_type, data: b.source.data }));
     if (cmd) {
       const args = tag(text, "command-args") ?? "";
-      this.turns.push({ key: nextKey(), user: { text: `${cmd} ${args}`.trim(), command: cmd }, rows: [], done: true });
+      this.turns.push({ key: nextKey(), user: { text: `${cmd} ${args}`.trim(), command: cmd }, rows: [], done: true, at: stamp(line.timestamp) });
       return;
     }
     if (!text.trim() && !images) return;
-    this.turns.push({ key: nextKey(), user: { text, images, pics }, rows: [], done: true });
+    this.turns.push({ key: nextKey(), user: { text, images, pics }, rows: [], done: true, at: stamp(line.timestamp) });
   }
 
   private result(line: Line) {

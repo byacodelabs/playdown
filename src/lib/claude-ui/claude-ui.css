@@ -158,6 +158,16 @@
   flex: 1;
   border-top: 1px dashed var(--border);
 }
+/* When you sent a message: small and quiet under the bubble. */
+.cu-time {
+  text-align: right;
+  color: var(--text-faint);
+  font-size: 11px;
+  margin: -8px 2px 10px 0;
+}
+.cu-day {
+  margin-top: 18px;
+}
 .cu-turn-meta {
   color: var(--text-faint);
   font-size: 11px;
