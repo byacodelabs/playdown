@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from "svelte";
   import { terminal } from "../stores/terminal.svelte";
+  import { ui } from "../stores/ui.svelte";
+  import { copyText } from "../tauri/clipboard";
   import { claudeUi } from "./store.svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { fmtDuration, localReply, splitAttached } from "./tools";
@@ -26,6 +28,24 @@
   let scroller = $state<HTMLDivElement>();
   let content = $state<HTMLDivElement>();
   let composer = $state<ReturnType<typeof Composer>>();
+
+  // A forked message goes back in the composer, to edit and send again.
+  $effect(() => {
+    if (!composer || !session?.draft) return;
+    composer.insert(session.draft);
+    session.draft = "";
+  });
+
+  /** Right-click on one of your messages. */
+  function messageMenu(e: MouseEvent, key: string, text: string) {
+    // A link or a path in the message keeps its own menu.
+    if ((e.target as HTMLElement).closest("a, code")) return;
+    e.preventDefault();
+    ui.showMenu(e.clientX, e.clientY, [
+      { label: "Fork session from here", action: () => session && void claudeUi.forkFrom(session, key) },
+      { label: "Copy message", action: () => void copyText(text) },
+    ]);
+  }
   /** Following new output (kept at the bottom as it arrives). */
   let stick = $state(true);
   let lastTop = 0;
@@ -189,7 +209,7 @@
                 <div class="cu-cmdline">{t.user.text}</div>
               {:else if t.user}
                 {@const att = splitAttached(t.user.text)}
-                <div class="cu-user" data-turn={t.key}>
+                <div class="cu-user" data-turn={t.key} oncontextmenu={(e) => messageMenu(e, t.key, t.user?.text ?? "")}>
                   {#if t.user.pics?.length || att.files.length || t.user.images}
                     <div class="cu-atts">
                       {#each t.user.pics ?? [] as pic, n (n)}

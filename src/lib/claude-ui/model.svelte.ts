@@ -57,6 +57,8 @@ export interface Turn {
   rows: Row[];
   done: boolean;
   result?: { costUsd?: number; durationMs?: number; isError?: boolean };
+  /** The CLI's id of the last reply line in this turn: a place to fork a session from. */
+  lastUuid?: string;
 }
 
 let keySeq = 0;
@@ -382,6 +384,7 @@ export class ChatModel {
     const parent = line.parent_tool_use_id ?? null;
     const list = this.target(parent);
     const blocks = Array.isArray(msg.content) ? msg.content : [];
+    if (!parent && line.uuid) this.lastTurn().lastUuid = line.uuid;
     for (const b of blocks) {
       let existing: Row | undefined;
       if (live && !parent && msg.id) {
@@ -488,6 +491,24 @@ export class ChatModel {
   }
 
   // ---- history -------------------------------------------------------------
+
+  /** Where a session forked from this message would start: the last reply before it
+   *  (`at`; none when this is the first message). Null if the message is not found. */
+  forkPoint(turnKey: string): { at?: string } | null {
+    const i = this.turns.findIndex((t) => t.key === turnKey);
+    if (i < 0) return null;
+    for (let j = i - 1; j >= 0; j--) {
+      const u = this.turns[j].lastUuid;
+      if (u) return { at: u };
+    }
+    return {};
+  }
+
+  /** Keep the conversation up to the reply `uuid` (a fork starts there). */
+  cutAfter(uuid: string) {
+    const i = this.turns.findIndex((t) => t.lastUuid === uuid);
+    if (i >= 0) this.turns = this.turns.slice(0, i + 1);
+  }
 
   /** Load a transcript (JSON lines from Claude Code's session file). */
   loadTranscript(text: string, truncated: boolean) {
