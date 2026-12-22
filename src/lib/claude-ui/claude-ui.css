@@ -303,6 +303,17 @@
   border-radius: 9px;
   padding: 0 6px;
 }
+.cu-tool-bg.running {
+  color: var(--accent, var(--text));
+  border-color: currentColor;
+}
+.cu-tool-bg.failed {
+  color: var(--danger, #e5484d);
+  border-color: currentColor;
+}
+.cu-bg-stats {
+  padding-top: 4px;
+}
 .cu-chev {
   color: var(--text-faint);
   transition: transform 120ms ease;
@@ -417,6 +428,8 @@
   margin: 4px 0 6px 2px;
 }
 .cu-agent-result {
+  max-height: 22em;
+  overflow-y: auto;
   border-top: 1px dashed var(--border);
   padding-top: 6px;
   margin-top: 4px;
