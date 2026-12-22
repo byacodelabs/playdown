@@ -19,6 +19,9 @@ import {
   type PermissionRequest,
 } from "./protocol";
 
+/** How long to wait for Claude to take up a finished background agent (it starts in about 0.1 s). */
+const WAKE_MS = 3000;
+
 export type UiStatus = "idle" | "working" | "blocked" | "done";
 
 export interface SessionHooks {
@@ -68,14 +71,31 @@ export class ClaudeUiSession {
 
   get status(): UiStatus {
     if (this.pending.length) return "blocked";
-    if (this.chat.busy || this.starting) return "working";
+    if (this.chat.busy || this.starting || this.chat.agentsRunning || this.waking) return "working";
     return "idle";
   }
 
   /** Busy sessions can't move to a terminal (it would cut off the turn). */
   get canHandOff(): boolean {
-    return !!this.sessionId && !this.chat.busy && !this.pending.length && !this.starting;
+    return !!this.sessionId && this.status === "idle";
   }
+
+  /** Claude takes up a finished background task by itself, a moment later. Until it does
+   *  (or does not), the session is not done: no "finished" in between. */
+  private waking = $state(false);
+  private wakeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  private awaitWake(on: boolean) {
+    clearTimeout(this.wakeTimer);
+    this.waking = on && !this.disposed;
+    if (!this.waking) return;
+    this.wakeTimer = setTimeout(() => {
+      this.waking = false;
+      this.emitStatus();
+    }, WAKE_MS);
+  }
+  /** A background agent ended while the turn was still going. */
+  private endedMidTurn = false;
 
   private emitStatus() {
     this.hooks.status(this.status);
@@ -289,11 +309,20 @@ export class ClaudeUiSession {
       else eb?.(String(r.error ?? "The request was refused."));
       return;
     }
-    const wasBusy = this.chat.busy;
+    const before = this.status;
+    const agents = this.chat.running.filter((r) => r.kind !== "command" && !r.waits).length;
     this.chat.ingest(line);
+    const ended = this.chat.running.filter((r) => r.kind !== "command" && !r.waits).length < agents;
     if (line.type === "system" && typeof line.subtype === "string" && line.subtype.startsWith("task_") && !line.owned_by_subagent) this.watchWorkflows();
-    if (line.type === "result" || wasBusy !== this.chat.busy) this.emitStatus();
-    if (line.type === "result") this.hooks.status(this.pending.length ? "blocked" : "done");
+    if (this.chat.busy) {
+      if (this.waking) this.awaitWake(false);
+      if (ended) this.endedMidTurn = true;
+    } else if (ended || (line.type === "result" && this.endedMidTurn)) {
+      this.endedMidTurn = false;
+      this.awaitWake(!this.chat.stopRequested); // stopped by you: nothing follows
+    }
+    if (line.type === "result") this.hooks.status(this.status === "idle" ? "done" : this.status);
+    else if (this.status !== before) this.emitStatus();
   }
 
   private onControl(line: Line) {
@@ -323,6 +352,7 @@ export class ClaudeUiSession {
     this.running = false;
     this.exitedSeq = this.startSeq;
     this.pending = [];
+    this.awaitWake(false);
     this.dropListeners();
     if (this.disposed) return;
     const bad = p.code !== 0 && p.code !== null;
@@ -451,6 +481,7 @@ export class ClaudeUiSession {
   /** Stop the process (tab closed, or handed off to a terminal). */
   async dispose() {
     this.disposed = true;
+    this.awaitWake(false);
     this.stopWatching();
     // A start in flight may already have a process that `running` does not
     // show yet: let it finish (it ends the process itself once it sees

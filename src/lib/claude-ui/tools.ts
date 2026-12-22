@@ -262,6 +262,18 @@ export function splitAttached(text: string): { body: string; files: { name: stri
   return { body: text.slice(0, m.index), files: paths.map((path) => ({ path, name: path.slice(path.lastIndexOf("/") + 1) })) };
 }
 
+/** What an agent is doing: its newest tool call. */
+export function agentStep(t: ToolRow | undefined, cwd: string): string {
+  if (!t) return "";
+  for (let i = t.children.length - 1; i >= 0; i--) {
+    const c = t.children[i];
+    if (c.kind !== "tool" || hiddenTool(c.name)) continue;
+    const { verb, detail } = toolTitle(c, cwd);
+    return detail ? `${verb}: ${detail}` : verb;
+  }
+  return "Starting…";
+}
+
 export type BgPhase = "running" | "done" | "failed" | "stopped" | "unknown";
 
 /** Where a background Agent call stands. Replayed from a transcript, a task that
