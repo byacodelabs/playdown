@@ -137,21 +137,6 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
-/* When it was: under your message, after a finished task, on an error. */
-.cu-time {
-  color: var(--text-faint);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.cu-user .cu-time {
-  margin-top: 3px;
-  text-align: right;
-  color: var(--text-muted);
-}
-.cu-notice .cu-time {
-  margin-left: 8px;
-}
 /* A slash command you ran: a quiet line, not a message. */
 .cu-cmdline {
   font-family: var(--mono);

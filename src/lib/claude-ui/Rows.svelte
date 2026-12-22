@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Row } from "./model.svelte";
   import type { ClaudeUiSession } from "./session.svelte";
-  import { clock, hiddenTool, fmtDuration } from "./tools";
+  import { hiddenTool, fmtDuration } from "./tools";
   import Markdown from "./Markdown.svelte";
   import ToolCard from "./ToolCard.svelte";
   import WorkflowCard from "./WorkflowCard.svelte";
@@ -20,7 +20,7 @@
       {#if r.text}<div class="cu-thinking-body">{r.text}</div>{/if}
     </details>
   {:else if r.kind === "notice"}
-    <div class="cu-notice {r.level}">{r.text}{#if r.at && r.level === "error"}<span class="cu-time">{clock(r.at)}</span>{/if}</div>
+    <div class="cu-notice {r.level}">{r.text}</div>
   {:else if r.kind === "compact"}
     <details class="cu-compact">
       <summary>Conversation compacted</summary>
@@ -32,7 +32,6 @@
       <span class="cu-tl-what">{r.what}</span>
       {#if r.name}<span class="cu-tl-name">“{r.name}”</span>{/if}
       {#if r.end}<span class="cu-tl-end">{r.end}</span>{/if}
-      {#if r.at}<span class="cu-time" title={new Date(r.at).toLocaleString()}>{clock(r.at)}</span>{/if}
     </div>
   {:else if r.kind === "tool" && r.name === "Workflow" && (r.wf || !r.done)}
     <WorkflowCard tool={r} {session} />

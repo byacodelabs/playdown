@@ -16,7 +16,7 @@ export interface ModelInfo {
   resolvedModel?: string;
   supportedEffortLevels?: string[];
 }
-export interface NoticeRow { kind: "notice"; key: string; text: string; level: "info" | "warn" | "error"; at?: number }
+export interface NoticeRow { kind: "notice"; key: string; text: string; level: "info" | "warn" | "error" }
 export interface CompactRow { kind: "compact"; key: string; summary?: string }
 export interface ToolRow {
   kind: "tool";
@@ -50,7 +50,7 @@ export interface ToolRow {
   wf?: WfState;
 }
 /** A background task ended: one line (`Command "go test" finished`). */
-export interface TaskLineRow extends TaskLine { kind: "taskline"; key: string; at?: number }
+export interface TaskLineRow extends TaskLine { kind: "taskline"; key: string }
 export interface BgState {
   status: string;
   summary?: string;
@@ -83,11 +83,9 @@ export const MAX_PICS = 8;
 
 export interface Turn {
   key: string;
-  user?: { text: string; images?: number; command?: string; pics?: Pic[]; at?: number };
+  user?: { text: string; images?: number; command?: string; pics?: Pic[] };
   rows: Row[];
   done: boolean;
-  /** When Claude's last output of the turn came (ms since 1970). */
-  endedAt?: number;
   result?: { costUsd?: number; durationMs?: number; isError?: boolean };
 }
 
@@ -159,7 +157,7 @@ export class ChatModel {
   }
 
   /** Where Claude's own activity goes, with no prompt of yours to answer: a turn of its
-   *  own, so the one that ended keeps its time and duration. */
+   *  own, so the one that ended keeps its duration and cost. */
   private ownTurn(): Turn {
     const last = this.turns[this.turns.length - 1];
     if (last && (!last.done || (!last.user && !last.result))) return last;
@@ -225,28 +223,20 @@ export class ChatModel {
     return this.lastTurn().rows;
   }
 
-  /** When a line was written: its own time, else now (live lines may not have one). */
-  private timeOf(line: Line): number | undefined {
-    const t = typeof line.timestamp === "string" ? Date.parse(line.timestamp) : NaN;
-    if (!Number.isNaN(t)) return t;
-    return this.loadingHistory ? undefined : Date.now();
-  }
-
   private notice(text: string, level: NoticeRow["level"] = "info", parent?: string | null) {
     if (!text.trim()) return;
-    const at = this.loadingHistory ? undefined : Date.now();
-    this.push(this.target(parent), { kind: "notice", key: nextKey(), text, level, at });
+    this.push(this.target(parent), { kind: "notice", key: nextKey(), text, level });
   }
 
   /** A task ended: one line, once per task. */
-  private taskEnded(line: Line, summary: unknown, status: string | undefined, taskId: string | undefined, parent?: string | null) {
+  private taskEnded(summary: unknown, status: string | undefined, taskId: string | undefined, parent?: string | null) {
     if (typeof summary !== "string" || !summary.trim()) return;
     if (taskId) {
       if (this.endedTasks.has(taskId)) return;
       this.endedTasks.add(taskId);
     }
     const rows = parent || this.busy || this.loadingHistory ? this.target(parent) : this.ownTurn().rows;
-    this.push(rows, { kind: "taskline", key: nextKey(), at: this.timeOf(line), ...taskLine(summary, status) });
+    this.push(rows, { kind: "taskline", key: nextKey(), ...taskLine(summary, status) });
   }
 
   /** An agent's report belongs in its card; the chat only says that it ended. */
@@ -289,7 +279,7 @@ export class ChatModel {
     if (st === "task_notification") {
       wf.status = typeof line.status === "string" ? line.status : "completed";
       wf.endedAt ??= Date.now();
-      this.taskEnded(line, line.summary, line.status, wf.taskId);
+      this.taskEnded(line.summary, line.status, wf.taskId);
     }
   }
 
@@ -396,7 +386,7 @@ export class ChatModel {
     const name = /^\/([\w:-]+)(\s|$)/.exec(text)?.[1];
     const command = name && (!this.commands.length || this.commands.some((c) => c.name === name)) ? `/${name}` : undefined;
     this.stopRequested = false;
-    this.turns.push({ key: nextKey(), user: { text, images: pics.length, command, pics: pics.slice(0, MAX_PICS), at: Date.now() }, rows: [], done: false });
+    this.turns.push({ key: nextKey(), user: { text, images: pics.length, command, pics: pics.slice(0, MAX_PICS) }, rows: [], done: false });
     this.busy = true;
   }
 
@@ -451,7 +441,7 @@ export class ChatModel {
           t.bg.ms = n(u.duration_ms) ?? n(line.duration_ms) ?? t.bg.ms;
         }
       }
-      if (st === "task_notification" && !line.owned_by_subagent) this.taskEnded(line, this.endText(t, line.status, line.summary ?? summary), line.status, line.task_id);
+      if (st === "task_notification" && !line.owned_by_subagent) this.taskEnded(this.endText(t, line.status, line.summary ?? summary), line.status, line.task_id);
       return;
     }
     if (st === "informational") {
@@ -544,8 +534,6 @@ export class ChatModel {
       }
       this.block(b, list, existing, line);
     }
-    // History has no "result" line: a turn ended with its last message.
-    if (!live && !parent) this.lastTurn().endedAt = this.timeOf(line) ?? this.lastTurn().endedAt;
     if (!parent && msg.usage) {
       const u = msg.usage;
       const ctx = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.output_tokens ?? 0);
@@ -597,7 +585,7 @@ export class ChatModel {
           ms: num("duration_ms"),
         };
       }
-      this.taskEnded(line, this.endText(t, status, summary), status, tag(text, "task-id"), line.parent_tool_use_id);
+      this.taskEnded(this.endText(t, status, summary), status, tag(text, "task-id"), line.parent_tool_use_id);
       return;
     }
     if (live) return; // our own prompts are added by addUser
@@ -611,11 +599,11 @@ export class ChatModel {
       .map((b: any) => ({ mediaType: b.source.media_type, data: b.source.data }));
     if (cmd) {
       const args = tag(text, "command-args") ?? "";
-      this.turns.push({ key: nextKey(), user: { text: `${cmd} ${args}`.trim(), command: cmd, at: this.timeOf(line) }, rows: [], done: true });
+      this.turns.push({ key: nextKey(), user: { text: `${cmd} ${args}`.trim(), command: cmd }, rows: [], done: true });
       return;
     }
     if (!text.trim() && !images) return;
-    this.turns.push({ key: nextKey(), user: { text, images, pics, at: this.timeOf(line) }, rows: [], done: true });
+    this.turns.push({ key: nextKey(), user: { text, images, pics }, rows: [], done: true });
   }
 
   private result(line: Line) {
@@ -624,7 +612,6 @@ export class ChatModel {
     this.running = this.running.filter((r) => !r.waits);
     const t = this.lastTurn();
     t.done = true;
-    t.endedAt = Date.now();
     t.result = { costUsd: line.total_cost_usd, durationMs: line.duration_ms, isError: !!line.is_error };
     if (typeof line.total_cost_usd === "number") this.costUsd = line.total_cost_usd;
     if (line.subtype && line.subtype !== "success") {
