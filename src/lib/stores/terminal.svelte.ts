@@ -176,12 +176,11 @@ class TerminalStore {
 
   /** A Claude chat-UI session row (claude-ui/store.svelte.ts starts its
    *  process). Always on this computer. */
-  createClaudeUi(custom?: string): string {
+  createClaudeUi(): string {
     const id = uid();
     this.sessions.push({
       id,
       label: "Claude",
-      custom,
       kind: "claude-ui",
       status: "idle",
       lastOutput: 0,

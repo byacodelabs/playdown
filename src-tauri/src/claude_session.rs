@@ -192,6 +192,8 @@ fn claude_args(resume: Option<&str>, fork_at: Option<&str>, model: Option<&str>,
         a.push("--resume".into());
         a.push(id.into());
         // A fork: a new session holding the conversation up to the reply `fork_at`.
+        // `--resume-session-at` is not in `claude --help` (as of 2.1.355): if forks fail
+        // after a Claude Code update, look here first.
         if let Some(at) = fork_at.filter(|s| is_session_id(s)) {
             a.push("--fork-session".into());
             a.push("--resume-session-at".into());

@@ -65,12 +65,12 @@ class ClaudeUiStore {
     if (!settings.terminalOpen) void settings.setTerminalOpen(true);
     // The chat UI's code is fetched on first use, not at startup.
     const [{ ClaudeUiSession }] = await Promise.all([import("./session.svelte"), import("./ClaudeView.svelte")]);
-    const id = terminal.createClaudeUi(opts.title);
+    const id = terminal.createClaudeUi();
     const fork = opts.fork?.at ? { id: opts.fork.id, at: opts.fork.at } : undefined;
     const s = new ClaudeUiSession(id, cwd, hooksFor(id), opts.resume, fork);
     this.sessions.set(id, s);
     if (opts.fork) s.draft = opts.fork.text;
-    if (opts.resume || fork) void s.loadHistory(opts.title);
+    if (opts.resume || opts.fork) void s.loadHistory(opts.title);
     return id;
   }
 
@@ -80,7 +80,11 @@ class ClaudeUiStore {
     const point = from.chat.forkPoint(turnKey);
     const turn = from.chat.turns.find((t) => t.key === turnKey);
     const sid = from.sessionId;
-    if (!point || !turn?.user) return null;
+    if (!turn?.user) return null;
+    if (!point) {
+      ui.flash("What came before this message is not loaded, so a fork would lose it. Fork from a later message.");
+      return null;
+    }
     if (point.at && !sid) {
       ui.flash("Send a message first: this session has nothing to fork yet.");
       return null;
