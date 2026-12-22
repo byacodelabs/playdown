@@ -272,6 +272,10 @@ class Settings {
     const [bg, fg] = TITLEBAR_COLORS[this.titlebarColor] ?? TITLEBAR_COLORS.orange;
     document.documentElement.style.setProperty("--titlebar-bg", bg);
     document.documentElement.style.setProperty("--titlebar-fg", fg);
+    // For the few things that must stand out. "Plain" is the theme's own grey, so not that one.
+    const plain = this.titlebarColor === "plain";
+    document.documentElement.style.setProperty("--highlight-bg", plain ? "var(--accent)" : bg);
+    document.documentElement.style.setProperty("--highlight-fg", plain ? "var(--bg)" : fg);
   }
 
   async setTitlebarColor(color: TitlebarColor) {

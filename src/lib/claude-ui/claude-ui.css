@@ -39,19 +39,19 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 12px;
-  border: 1px solid var(--border);
+  padding: 5px 13px;
+  border: none;
   border-radius: 999px;
-  background: var(--bg-elev);
-  color: var(--text-muted);
+  background: var(--highlight-bg);
+  color: var(--highlight-fg);
   font: inherit;
   font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
 }
 .cu-latest:hover {
-  background: var(--bg-hover);
-  color: var(--text);
+  filter: brightness(1.12);
 }
 /* Your last message that scrolled out of view, pinned at the top. */
 .cu-pin-row {
