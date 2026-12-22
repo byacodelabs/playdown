@@ -293,7 +293,39 @@ export class ClaudeUiSession {
     this.chat.ingest(line);
     if (line.type === "system" && typeof line.subtype === "string" && line.subtype.startsWith("task_") && !line.owned_by_subagent) this.watchWorkflows();
     if (line.type === "result" || wasBusy !== this.chat.busy) this.emitStatus();
-    if (line.type === "result") this.hooks.status(this.pending.length ? "blocked" : "done");
+    if (line.type === "result") {
+      this.hooks.status(this.pending.length ? "blocked" : "done");
+      void this.refreshTitle();
+    }
+  }
+
+  private titling = false;
+  /** The last summary title shown in the list. */
+  private summary = "";
+
+  /** Show the title Claude Code gives the session, in place of the first prompt.
+   *  The CLI writes it to the transcript a moment after a turn ends, so ask a few
+   *  times until it is there; a later turn may bring a newer one. */
+  private async refreshTitle() {
+    const id = this.sessionId;
+    if (this.titling || !id) return;
+    this.titling = true;
+    try {
+      for (const wait of this.summary ? [3000] : [1500, 4000, 9000, 15000]) {
+        await new Promise((r) => setTimeout(r, wait));
+        if (this.disposed) return;
+        const t = await invoke<string | null>("claude_session_title", { cwd: this.cwd, id }).catch(() => null);
+        if (t) {
+          if (t !== this.summary) {
+            this.summary = t;
+            this.hooks.title(t);
+          }
+          return;
+        }
+      }
+    } finally {
+      this.titling = false;
+    }
   }
 
   private onControl(line: Line) {

@@ -826,6 +826,7 @@ pub fn run() {
             claude_session::claude_close,
             claude_history::claude_history_list,
             claude_history::claude_history_read,
+            claude_history::claude_session_title,
             claude_history::claude_subagents,
             claude_history::claude_subagent_read,
             claude_history::claude_workflow_read,
