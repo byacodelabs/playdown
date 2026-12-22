@@ -129,8 +129,9 @@ class TerminalStore {
   }
 
   /** Toggle the split. Splitting shows the focused session next to another
-   *  tab (the one after it), or a fresh shell when it is the only tab; the
-   *  new pane takes focus. Unsplitting keeps the focused session. */
+   *  tab (the one after it; a terminal or a chat-UI session), or a fresh
+   *  shell when it is the only tab; the new pane takes focus. Unsplitting
+   *  keeps the focused session. */
   toggleSplit() {
     if (this.splitIds) {
       this.splitIds = null;
@@ -138,16 +139,8 @@ class TerminalStore {
     }
     const cur = this.activeId ?? this.sessions[0]?.id;
     if (!cur) return;
-    // Split view is for terminals: chat-UI sessions stay single.
-    if (this.isClaudeUi(cur)) return;
     const i = this.sessions.findIndex((s) => s.id === cur);
-    const n = this.sessions.length;
-    let other: string | undefined;
-    for (let k = 1; k < n && !other; k++) {
-      const s = this.sessions[(i + k) % n];
-      if (!s.kind) other = s.id;
-    }
-    other ??= this.create();
+    const other = this.sessions.length > 1 ? this.sessions[(i + 1) % this.sessions.length].id : this.create();
     this.splitIds = [cur, other];
     this.activeId = other;
   }
@@ -249,8 +242,6 @@ class TerminalStore {
   convertToClaudeUi(id: string) {
     const s = this.sessions.find((x) => x.id === id);
     if (!s || s.kind || s.server) return;
-    // Chat-UI sessions stay out of split view.
-    if (this.splitIds?.includes(id)) this.splitIds = null;
     delete this.remoteHeld[id];
     s.kind = "claude-ui";
     s.label = "Claude";
@@ -330,10 +321,7 @@ class TerminalStore {
   /** Bring a session forward. When split: a session already on screen just
    *  takes focus; any other tab replaces the focused pane. */
   setActive(id: string) {
-    // A chat-UI session shows alone: picking one leaves split view.
-    if (this.splitIds && !this.splitIds.includes(id) && this.isClaudeUi(id)) {
-      this.splitIds = null;
-    } else if (this.splitIds && !this.splitIds.includes(id)) {
+    if (this.splitIds && !this.splitIds.includes(id)) {
       const next = [...this.splitIds];
       const at = next.indexOf(this.activeId ?? "");
       next[at < 0 ? 0 : at] = id;
