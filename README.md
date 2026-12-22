@@ -95,6 +95,7 @@ pnpm tauri build      # bundle for your OS
 - 🖼️ **Image preview** — png/jpg/gif/webp/svg/bmp/ico/avif inline; `.html` files preview inside Playdown on macOS (see above) and open in your browser on double-click
 - 🗃️ **File ops** — new file/folder, rename, delete to Trash, copy full/relative path
 - ⌨️ **`playdown` CLI** — `playdown .` opens a folder from your shell; `--update` pulls the latest release. Settings ▸ General installs it (and shows where it is, with an Uninstall)
+- **Updates** - Settings ▸ General ▸ *Check for update* asks GitHub for a newer release (only when you click). On macOS it installs it there, and a restart finishes it; on Linux it gives you `playdown --update`, on Windows the download page.
 - 🪟 **Multi-window** (File ▸ New Window) with per-window titlebar colors, 🔍 **zoom** (the terminal text scales with it), ⚙️ **settings** (`⌘,`) with fully rebindable shortcuts, 🌗 **three GitHub palettes** (dark / dark dimmed / light) with an **adaptive mode** that follows the clock, session persisted across restarts
 
 **The deal:**
