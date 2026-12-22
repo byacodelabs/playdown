@@ -10,9 +10,11 @@
   } from "../stores/keymap.svelte";
   import { zoomIn, zoomOut, zoomReset } from "../tauri/zoom";
   import { invoke } from "@tauri-apps/api/core";
+  import { openUrl } from "@tauri-apps/plugin-opener";
   import { ui } from "../stores/ui.svelte";
   import { meters, type Provider, type QuotaAuth } from "../stores/meters.svelte";
   import { terminal } from "../stores/terminal.svelte";
+  import { appUpdate } from "../stores/appUpdate.svelte";
   import type { TitlebarColor } from "../types";
 
   interface VoiceStatus {
@@ -515,6 +517,11 @@
       updating = false;
     }
   }
+  const RELEASES = "https://github.com/z-alamsyah/playdown/releases/latest";
+  $effect(() => {
+    if (tab === "general") void appUpdate.loadVersion();
+  });
+
   /** Which Copy button just copied (its label reads "Copied" briefly). */
   let copied = $state("");
   function copyFor(key: string, text: string) {
@@ -639,6 +646,46 @@
       <p class="muted small">
         {#if cliPath}At <code>{cliPath}</code>: run <code>playdown .</code> in any folder from your terminal.
         {:else}Lets you run <code>playdown .</code> in any folder from your terminal.{/if}
+      </p>
+    </section>
+
+    <section>
+      <h3>Updates</h3>
+      <div class="setting-row">
+        <span>
+          Playdown
+          <span class="muted-inline">
+            {appUpdate.version ? `v${appUpdate.version}` : ""}{appUpdate.installed
+              ? ` · v${appUpdate.installed} installed`
+              : appUpdate.found
+                ? ` · v${appUpdate.found.latest} available`
+                : ""}
+          </span>
+        </span>
+        {#if appUpdate.installed}
+          <button class="btn-primary" onclick={() => void appUpdate.restart()}>Restart to finish</button>
+        {:else if appUpdate.found?.way === "install"}
+          <button class="btn-primary" class:busy={appUpdate.installing} disabled={appUpdate.installing} onclick={() => void appUpdate.install()}>
+            {appUpdate.installing ? "Updating…" : `Update to v${appUpdate.found.latest}`}
+          </button>
+        {:else if appUpdate.found?.way === "command"}
+          <button class="btn-primary" onclick={() => copyFor("update", "playdown --update")}>
+            {copied === "update" ? "Copied" : "Copy command"}
+          </button>
+        {:else if appUpdate.found}
+          <button class="btn-primary" onclick={() => void openUrl(RELEASES)}>Open the download page</button>
+        {:else}
+          <button class="btn-secondary" class:busy={appUpdate.checking} disabled={appUpdate.checking} onclick={() => void appUpdate.check()}>
+            {appUpdate.checking ? "Checking…" : "Check for update"}
+          </button>
+        {/if}
+      </div>
+      {#if appUpdate.error}<p class="muted small phone-error">{appUpdate.error}</p>{/if}
+      <p class="muted small">
+        {#if appUpdate.installed}Terminals and agents keep running until you restart.
+        {:else if appUpdate.found?.way === "install"}Downloads the new version from GitHub. Your terminals keep running; a restart finishes it.
+        {:else if appUpdate.found?.way === "command"}Run <code>playdown --update</code> in a terminal: it may ask for your password.
+        {:else}Playdown asks GitHub only when you click.{/if}
       </p>
     </section>
 

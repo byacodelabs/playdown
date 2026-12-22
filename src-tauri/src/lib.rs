@@ -1,5 +1,6 @@
 mod agent_setup;
 mod agent_usage;
+mod app_update;
 mod bridge;
 mod claude_history;
 mod claude_session;
@@ -852,6 +853,9 @@ pub fn run() {
             bridge::bridge_ui_history,
             bridge::bridge_clients,
             bridge::bridge_disconnect,
+            app_update::app_update_check,
+            app_update::app_update_install,
+            app_update::app_update_restart,
             remote::remote_companion_installed,
             remote::remote_companion_install,
             remote::remote_companion_check_update,
@@ -872,12 +876,14 @@ pub fn run() {
                 app.state::<claude_session::ClaudeState>().shutdown_all();
                 voice::shutdown();
                 quota::shutdown();
+                app_update::shutdown();
                 if let Some(f) = app.try_state::<std::sync::Arc<server_fs::ServerFs>>() {
                     f.shutdown();
                 }
                 if let Some(s) = app.try_state::<std::sync::Arc<servers::Servers>>() {
                     s.shutdown_all();
                 }
+                app_update::relaunch();
             }
         });
 }
