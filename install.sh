@@ -29,10 +29,15 @@ if [ "$OS" = "Darwin" ]; then
   echo "==> Downloading: $DMG_URL"
   curl -fSL --progress-bar "$DMG_URL" -o "$TMP/playdown.dmg"
   hdiutil attach "$TMP/playdown.dmg" -nobrowse -quiet -mountpoint "$MNT"
-  rm -rf "/Applications/$APP.app"
-  cp -R "$MNT/$APP.app" "/Applications/"
+  # Copy next to the installed app, then swap: a stop halfway leaves the old
+  # one whole.
+  NEW="/Applications/.$APP.app.new"
+  rm -rf "$NEW"
+  cp -R "$MNT/$APP.app" "$NEW"
   hdiutil detach "$MNT" -quiet
-  xattr -dr com.apple.quarantine "/Applications/$APP.app" 2>/dev/null || true
+  xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
+  rm -rf "/Applications/$APP.app"
+  mv "$NEW" "/Applications/$APP.app"
   for dir in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin"; do
     mkdir -p "$dir" 2>/dev/null || true
     if [ -d "$dir" ] && [ -w "$dir" ]; then
@@ -51,8 +56,12 @@ WRAP
       break
     fi
   done
-  echo "==> Done. Launching $APP."
-  open "/Applications/$APP.app"
+  if [ -n "${PLAYDOWN_NO_OPEN:-}" ]; then
+    echo "==> Done." # run by Playdown itself, which is open and restarts later
+  else
+    echo "==> Done. Launching $APP."
+    open "/Applications/$APP.app"
+  fi
 
 # ---------------------------------------------------------------- Linux ------
 elif [ "$OS" = "Linux" ]; then

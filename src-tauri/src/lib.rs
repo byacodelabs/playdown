@@ -1,5 +1,6 @@
 mod agent_setup;
 mod agent_usage;
+mod app_update;
 mod bridge;
 mod claude_history;
 mod claude_session;
@@ -227,6 +228,36 @@ async fn list_dir_tree(path: String) -> Result<TreeResult, String> {
 #[tauri::command]
 fn is_dir(path: String) -> bool {
     Path::new(&path).is_dir()
+}
+
+/// Where a path written in a chat points, if it exists here: `~` is the home
+/// folder and a relative path is taken from `base` (the session's folder).
+#[derive(serde::Serialize, Debug, PartialEq)]
+struct PathInfo {
+    path: String,
+    dir: bool,
+}
+
+fn resolve_path(raw: &str, base: Option<&str>) -> Option<PathInfo> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.contains('\0') {
+        return None;
+    }
+    let home = || std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok();
+    let full = if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
+        PathBuf::from(home()?).join(raw[1..].trim_start_matches(['/', '\\']))
+    } else if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        PathBuf::from(base?).join(raw)
+    };
+    let meta = fs::metadata(&full).ok()?;
+    Some(PathInfo { path: full.to_string_lossy().into_owned(), dir: meta.is_dir() })
+}
+
+#[tauri::command]
+fn path_info(path: String, base: Option<String>) -> Option<PathInfo> {
+    resolve_path(&path, base.as_deref())
 }
 
 #[tauri::command]
@@ -786,6 +817,7 @@ pub fn run() {
             quota::agent_folder_add,
             quota::agent_folders_found,
             is_dir,
+            path_info,
             read_file,
             write_file,
             create_file,
@@ -853,6 +885,9 @@ pub fn run() {
             bridge::bridge_ui_history,
             bridge::bridge_clients,
             bridge::bridge_disconnect,
+            app_update::app_update_check,
+            app_update::app_update_install,
+            app_update::app_update_restart,
             remote::remote_companion_installed,
             remote::remote_companion_install,
             remote::remote_companion_check_update,
@@ -873,12 +908,14 @@ pub fn run() {
                 app.state::<claude_session::ClaudeState>().shutdown_all();
                 voice::shutdown();
                 quota::shutdown();
+                app_update::shutdown();
                 if let Some(f) = app.try_state::<std::sync::Arc<server_fs::ServerFs>>() {
                     f.shutdown();
                 }
                 if let Some(s) = app.try_state::<std::sync::Arc<servers::Servers>>() {
                     s.shutdown_all();
                 }
+                app_update::relaunch();
             }
         });
 }
@@ -935,6 +972,24 @@ mod tree_tests {
         let names: Vec<_> = t.nodes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["a", "b", "c"]);
         assert!(t.nodes.iter().all(|n| n.children.as_ref().is_some_and(|c| c.is_empty())));
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn resolve_path_finds_what_exists() {
+        let d = std::env::temp_dir().join(format!("pd-resolve-{}", std::process::id()));
+        touch(&d.join("src/a.md"));
+        let base = d.to_string_lossy().into_owned();
+        // relative to the base, file and folder
+        let f = resolve_path("src/a.md", Some(&base)).unwrap();
+        assert!(!f.dir && f.path.ends_with("a.md"));
+        assert!(resolve_path("src", Some(&base)).unwrap().dir);
+        // absolute ignores the base
+        assert!(resolve_path(&f.path, None).is_some());
+        // missing, empty, relative without a base
+        assert_eq!(resolve_path("nope/x.md", Some(&base)), None);
+        assert_eq!(resolve_path("", Some(&base)), None);
+        assert_eq!(resolve_path("src/a.md", None), None);
         fs::remove_dir_all(&d).ok();
     }
 }

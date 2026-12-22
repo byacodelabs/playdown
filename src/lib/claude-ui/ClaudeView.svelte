@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, onMount, setContext, tick } from "svelte";
   import { terminal } from "../stores/terminal.svelte";
   import { ui } from "../stores/ui.svelte";
   import { copyText } from "../tauri/clipboard";
   import { claudeUi } from "./store.svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
+  import { chatLinks } from "./links";
   import { dayBreak, fmtClock, fmtDuration, fmtFull, localReply, splitAttached } from "./tools";
   import Rows from "./Rows.svelte";
   import PermissionCard from "./PermissionCard.svelte";
@@ -24,6 +25,8 @@
 
   // svelte-ignore state_referenced_locally
   const session = claudeUi.get(id);
+  // The chat text asks this to tell which paths exist in the session's folder.
+  setContext("cu-cwd", () => session?.cwd ?? "");
 
   let scroller = $state<HTMLDivElement>();
   let content = $state<HTMLDivElement>();
@@ -162,6 +165,7 @@
   class:focused={layout !== "" && focused}
   style={layout}
   onpointerdown={() => terminal.setActive(id)}
+  use:chatLinks={() => session?.cwd ?? ""}
 >
   {#if lightbox}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->

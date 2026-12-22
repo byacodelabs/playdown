@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ToolRow } from "./model.svelte";
   import type { ClaudeUiSession } from "./session.svelte";
-  import { toolTitle, toolDiff, isAgentTool, relPath } from "./tools";
+  import { toolTitle, toolDiff, isAgentTool, relPath, bgPhase, BG_LABEL, fmtTokens, fmtDuration } from "./tools";
   import Markdown from "./Markdown.svelte";
   import Rows from "./Rows.svelte";
 
@@ -13,7 +13,17 @@
   let full = $state(false);
 
   const title = $derived(toolTitle(tool, session.cwd));
-  const running = $derived(!tool.done);
+  const phase = $derived(tool.background ? bgPhase(tool) : null);
+  // A background Agent call is done as soon as it is launched; it is running until its report arrives.
+  const running = $derived(phase ? phase === "running" : !tool.done);
+  const report = $derived(tool.bg?.result ?? tool.result);
+  const stats = $derived(
+    [
+      tool.bg?.tokens ? `${fmtTokens(tool.bg.tokens)} tokens` : "",
+      tool.bg?.toolUses ? `${tool.bg.toolUses} tool call${tool.bg.toolUses === 1 ? "" : "s"}` : "",
+      tool.bg?.ms ? fmtDuration(tool.bg.ms) : "",
+    ].filter(Boolean).join(" · "),
+  );
   const agent = $derived(isAgentTool(tool.name));
   const diff = $derived(open ? toolDiff(tool) : null);
   const i = $derived(tool.input ?? {});
@@ -38,7 +48,7 @@
 
   // History: an open Agent card fetches its subagent's work once.
   $effect(() => {
-    if (open && agent && tool.done && !tool.children.length && !tool.childrenLoaded) void session.loadSubagent(tool);
+    if (open && agent && tool.done && phase !== "running" && !tool.children.length && !tool.childrenLoaded) void session.loadSubagent(tool);
   });
 
   const todoGlyph = (s: string) => (s === "completed" ? "✓" : s === "in_progress" ? "▸" : "○");
@@ -52,20 +62,23 @@
   {/if}
 {/snippet}
 
-<div class="cu-tool" class:err={tool.isError} class:agent>
+<div class="cu-tool" id="cu-tool-{tool.id}" class:err={tool.isError || phase === "failed"} class:agent>
   <button class="cu-tool-head" onclick={toggle} aria-expanded={open}>
     <span class="cu-tool-state">
       {#if running}
         <svg class="tt-spin" viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M8 1.5a6.5 6.5 0 1 1-4.6 1.9" /></svg>
-      {:else if tool.isError}
+      {:else if tool.isError || phase === "failed"}
         <span class="cu-x">✕</span>
+      {:else if phase === "stopped" || phase === "unknown"}
+        <span class="cu-faint">○</span>
       {:else}
         <span class="cu-ok">●</span>
       {/if}
     </span>
     <span class="cu-tool-verb">{title.verb}</span>
     <span class="cu-tool-detail">{title.detail}</span>
-    {#if tool.bg}<span class="cu-tool-bg">{tool.bg.status}</span>{/if}
+    {#if phase}<span class="cu-tool-bg {phase}">{BG_LABEL[phase]}</span>
+    {:else if tool.bg}<span class="cu-tool-bg">{tool.bg.status}</span>{/if}
     {#if tool.name === "Read" && tool.meta?.file?.numLines}
       <span class="cu-tool-note">{tool.meta.file.numLines} lines</span>
     {/if}
@@ -102,12 +115,17 @@
         {/if}
         {#if tool.children.length}
           <div class="cu-children"><Rows rows={tool.children} {session} depth={depth + 1} /></div>
-        {:else if tool.done && !tool.childrenLoaded}
+        {:else if tool.done && !tool.childrenLoaded && phase !== "running"}
           <div class="cu-faint cu-pad">Loading the agent's work…</div>
         {/if}
-        {#if tool.result}
-          <div class="cu-agent-result"><Markdown text={tool.result} /></div>
+        {#if report}
+          <div class="cu-agent-result"><Markdown text={report} /></div>
+        {:else if phase === "running"}
+          <div class="cu-faint cu-pad">Working in the background. Its report appears here when it finishes.</div>
+        {:else if phase === "unknown"}
+          <div class="cu-faint cu-pad">This transcript has no report from the agent.</div>
         {/if}
+        {#if stats}<div class="cu-faint cu-pad cu-bg-stats">{stats}</div>{/if}
       {:else if tool.name === "ExitPlanMode"}
         <Markdown text={String(i.plan ?? "")} />
         {#if tool.result}<div class="cu-faint cu-pad">{tool.result.split("\n")[0]}</div>{/if}
