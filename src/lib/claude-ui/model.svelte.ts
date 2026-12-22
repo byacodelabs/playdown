@@ -4,6 +4,7 @@
 // own work nests under its Agent card via parent_tool_use_id.
 
 import { resultText, type ContentBlock, type Json, type Line } from "./protocol";
+import { isAgentTool } from "./tools";
 import { agentRunning, applyProgress, applyToolCalls, newWorkflow, taskLine, type TaskLine, type WfState } from "./workflow";
 
 export interface TextRow { kind: "text"; key: string; text: string; streaming: boolean }
@@ -35,13 +36,30 @@ export interface ToolRow {
   children: Row[];
   /** Subagent rows were fetched from its transcript (history). */
   childrenLoaded?: boolean;
-  /** Background task state (task_* system events). */
-  bg?: { status: string; summary?: string };
+  /** Launched in the background (an Agent call): its tool result is only the
+   *  launch receipt, the outcome arrives later as a notification. */
+  background?: boolean;
+  /** Launched by this process, so "running" can be believed. One replayed from
+   *  a transcript that never reported back is only "no result". */
+  bgLive?: boolean;
+  /** Id the CLI gave the background task (for TaskStop). */
+  taskId?: string;
+  /** Background task state (task_* system events, then the notification). */
+  bg?: BgState;
   /** A Workflow call's run (phases, agents). */
   wf?: WfState;
 }
 /** A background task ended: one line (`Command "go test" finished`). */
 export interface TaskLineRow extends TaskLine { kind: "taskline"; key: string }
+export interface BgState {
+  status: string;
+  summary?: string;
+  /** What the agent reported when it finished. */
+  result?: string;
+  tokens?: number;
+  toolUses?: number;
+  ms?: number;
+}
 export type Row = TextRow | ThinkingRow | NoticeRow | CompactRow | ToolRow | TaskLineRow;
 
 /** A picture on one of your messages (kept so it can be shown and opened). */
@@ -102,6 +120,7 @@ export class ChatModel {
   wfTools = $state<ToolRow[]>([]);
 
   private tools = new Map<string, ToolRow>();
+  private byTaskId = new Map<string, ToolRow>();
   /** Tasks already shown as ended (live event and transcript line say it twice). */
   private endedTasks = new Set<string>();
   private stream = new Map<string, Row>();
@@ -240,6 +259,25 @@ export class ChatModel {
     t.isError = !!b.is_error;
     if (meta && typeof meta === "object") t.meta = meta;
     t.done = true;
+    // An Agent launched in the background returns a receipt, not a result.
+    if (isAgentTool(t.name) && /^Async agent launched/.test(t.result ?? "")) {
+      t.background = true;
+      t.bgLive = !this.loadingHistory;
+      t.bg ??= { status: "running" };
+      const id = /agentId: (\w+)/.exec(t.result ?? "")?.[1];
+      if (id) {
+        t.taskId = id;
+        this.byTaskId.set(id, t);
+      }
+      t.result = undefined;
+    }
+    // TaskStop ended a background task that never reported back.
+    if (t.name === "TaskStop" && !t.isError) {
+      const target = this.byTaskId.get(String(t.input?.task_id ?? ""));
+      if (target && (!target.bg || /^(running|started|progress|updated)$/i.test(target.bg.status))) {
+        target.bg = { ...target.bg, status: "stopped" };
+      }
+    }
     // A Workflow call returns at once ("launched in background") with its run's ids.
     if (t.name === "Workflow" && meta && typeof meta.runId === "string") {
       const wf = this.workflowOf(t, meta.status === "async_launched" && !this.loadingHistory);
@@ -301,7 +339,18 @@ export class ChatModel {
       if (t && !line.owned_by_subagent && (t.wf || t.name === "Workflow" || line.task_type === "local_workflow")) return this.workflowEvent(t, line, st);
       const summary = line.summary ?? line.description ?? line.message;
       if (t) {
-        t.bg = { status: line.status ?? st.replace("task_", ""), summary: typeof summary === "string" ? summary : t.bg?.summary };
+        t.bg = { ...t.bg, status: line.status ?? st.replace("task_", ""), summary: typeof summary === "string" ? summary : t.bg?.summary };
+        // A background agent's finish: its summary is the report, usage is its totals.
+        if (st === "task_notification" && t.background && !line.owned_by_subagent) {
+          const u = line.usage ?? {};
+          const n = (v: unknown) => (typeof v === "number" && v > 0 ? v : undefined);
+          t.bg.result = line.summary_is_report && typeof line.summary === "string" ? line.summary : t.bg.result;
+          t.bg.tokens = n(u.total_tokens) ?? t.bg.tokens;
+          t.bg.toolUses = n(u.tool_uses) ?? t.bg.toolUses;
+          t.bg.ms = n(u.duration_ms) ?? n(line.duration_ms) ?? t.bg.ms;
+          // The card shows the report; a separate "Task ..." line would only repeat it.
+          if (t.bg.result) return;
+        }
       }
       if (st === "task_notification" && !line.owned_by_subagent) this.taskEnded(line.summary ?? summary, line.status, line.task_id);
       return;
@@ -432,7 +481,20 @@ export class ChatModel {
       if (t && (t.wf || t.name === "Workflow")) {
         const wf = this.workflowOf(t, false);
         if (status) wf.status = status;
-      } else if (t) t.bg = { status: status ?? "done", summary };
+      } else if (t) {
+        const num = (k: string) => {
+          const v = Number(tag(text, k));
+          return Number.isFinite(v) && v > 0 ? v : undefined;
+        };
+        t.bg = {
+          status: status ?? "completed",
+          summary,
+          result: tag(text, "result"),
+          tokens: num("subagent_tokens") ?? num("total_tokens"),
+          toolUses: num("tool_uses"),
+          ms: num("duration_ms"),
+        };
+      }
       this.taskEnded(summary, status, tag(text, "task-id"), line.parent_tool_use_id);
       return;
     }
@@ -484,7 +546,20 @@ export class ChatModel {
       wf.endedAt ??= Date.now();
       for (const a of wf.agents) if (agentRunning(a)) a.state = "stopped";
     }
+    // A background agent dies with the process too.
+    for (const t of this.tools.values()) {
+      if (t.background && t.bgLive && (!t.bg || /^(running|started|progress|updated)$/i.test(t.bg.status))) {
+        t.bg = { ...t.bg, status: "stopped" };
+      }
+    }
     if (message) this.notice(message, "error");
+  }
+
+  /** Background agents (Agent calls) of this chat, in launch order. */
+  get bgAgents(): ToolRow[] {
+    const out: ToolRow[] = [];
+    for (const t of this.turns) for (const r of t.rows) if (r.kind === "tool" && r.background) out.push(r);
+    return out;
   }
 
   // ---- history -------------------------------------------------------------
