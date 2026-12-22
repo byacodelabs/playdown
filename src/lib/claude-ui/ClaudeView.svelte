@@ -11,9 +11,14 @@
   import "./claude-ui.css";
 
   // A chat-UI Claude session in the terminal stage: same slot, same
-  // visible/focused contract as <TerminalView>. Never split (the terminal
-  // store keeps UI sessions out of split view).
-  let { id, visible, focused }: { id: string; visible: boolean; focused: boolean } = $props();
+  // visible/focused/layout contract as <TerminalView>, so it can be either
+  // pane of a split.
+  let {
+    id,
+    visible,
+    focused,
+    layout = "",
+  }: { id: string; visible: boolean; focused: boolean; layout?: string } = $props();
 
   // svelte-ignore state_referenced_locally
   const session = claudeUi.get(id);
@@ -80,6 +85,9 @@
       schedulePin();
     });
     if (content) ro.observe(content);
+    // The pane itself shrinking (a split, the panel resized) must not hide
+    // the newest message either.
+    if (scroller) ro.observe(scroller);
   });
 
   // Take the keyboard when asked (tab click, ⌘J, new session), like a terminal.
@@ -108,7 +116,14 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="term-view cu-view" class:hidden={!visible} onpointerdown={() => terminal.setActive(id)}>
+<div
+  class="term-view cu-view"
+  class:hidden={!visible}
+  class:split-pane={layout !== ""}
+  class:focused={layout !== "" && focused}
+  style={layout}
+  onpointerdown={() => terminal.setActive(id)}
+>
   {#if lightbox}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="cu-lightbox" onclick={() => (lightbox = null)}>

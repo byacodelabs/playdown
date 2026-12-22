@@ -315,7 +315,9 @@
     <div class="terminal-stage" bind:this={stage}>
       {#each terminal.sessions as s (s.id)}
         {#if s.kind === "claude-ui"}
-          {#if ClaudeView}<ClaudeView id={s.id} visible={terminal.isVisible(s.id)} focused={s.id === terminal.activeId} />{/if}
+          {#if ClaudeView}
+            <ClaudeView id={s.id} visible={terminal.isVisible(s.id)} focused={s.id === terminal.activeId} layout={paneLayout(s.id)} />
+          {/if}
         {:else}
           <TerminalView
             id={s.id}

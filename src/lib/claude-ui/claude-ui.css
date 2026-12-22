@@ -11,6 +11,11 @@
   font-size: 13.5px;
   color: var(--text);
 }
+/* In split view: room for the pane's frame (app.css), which the chat's own
+   backgrounds would otherwise cover. */
+.term-view.cu-view.split-pane {
+  padding: 2px;
+}
 .cu-scroll-wrap {
   flex: 1;
   min-height: 0;
