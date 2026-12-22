@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, onMount, setContext, tick } from "svelte";
   import { terminal } from "../stores/terminal.svelte";
   import { claudeUi } from "./store.svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -23,6 +23,8 @@
 
   // svelte-ignore state_referenced_locally
   const session = claudeUi.get(id);
+  // The chat text asks this to tell which paths exist in the session's folder.
+  setContext("cu-cwd", () => session?.cwd ?? "");
 
   let scroller = $state<HTMLDivElement>();
   let content = $state<HTMLDivElement>();

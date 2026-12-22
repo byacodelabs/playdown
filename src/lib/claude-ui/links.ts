@@ -81,9 +81,36 @@ export function targetAt(e: MouseEvent): LinkTarget | null {
   return asTarget(wordAt(e.clientX, e.clientY), false, true);
 }
 
-async function resolve(raw: string, cwd: string): Promise<{ path: string; dir: boolean } | null> {
+type PathInfo = { path: string; dir: boolean };
+
+/** Answers for paths already asked about: a hit stays, a miss is asked again after a few
+ *  seconds (the file may be created meanwhile). */
+const seen = new Map<string, { at: number; info: PathInfo | null }>();
+
+async function resolve(raw: string, cwd: string): Promise<PathInfo | null> {
   if (isRemote(cwd)) return null;
-  return invoke<{ path: string; dir: boolean } | null>("path_info", { path: raw, base: cwd }).catch(() => null);
+  const key = `${cwd}\0${raw}`;
+  const hit = seen.get(key);
+  if (hit && (hit.info || Date.now() - hit.at < 5000)) return hit.info;
+  const info = await invoke<PathInfo | null>("path_info", { path: raw, base: cwd }).catch(() => null);
+  if (seen.size > 500) seen.clear();
+  seen.set(key, { at: Date.now(), info });
+  return info;
+}
+
+/** Show which inline code spans are real paths here: styled like a link, with a hint. */
+export async function markPaths(root: HTMLElement, cwd: string) {
+  const hint = `${IS_MAC ? "⌘" : "Ctrl"}-click to show in the file manager`;
+  const spans = [...root.querySelectorAll<HTMLElement>("code")].filter((c) => !c.closest("pre") && !c.closest("a"));
+  await Promise.all(
+    spans.slice(0, 60).map(async (c) => {
+      const t = asTarget(c.textContent ?? "", true);
+      if (t?.kind !== "path") return;
+      if (!(await resolve(t.raw, cwd)) || !c.isConnected) return;
+      c.classList.add("cu-pathlink");
+      c.title = hint;
+    }),
+  );
 }
 
 /** A path with a folder part is clearly meant as a path, worth saying when it is missing. */

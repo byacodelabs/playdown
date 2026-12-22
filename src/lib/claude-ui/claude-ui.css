@@ -1472,3 +1472,12 @@
   white-space: nowrap;
   min-width: 0;
 }
+
+/* A path that exists here: styled like a link; ⌘/Ctrl-click shows it in the file manager. */
+.cu-md code.cu-pathlink {
+  color: var(--accent);
+  cursor: pointer;
+}
+.cu-md code.cu-pathlink:hover {
+  text-decoration: underline;
+}
