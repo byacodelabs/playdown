@@ -42,7 +42,7 @@ pub(crate) fn parse_frontmatter(text: &str) -> (Option<String>, Option<String>) 
     (field(&body, "name"), field(&body, "description"))
 }
 
-fn field(body: &[&str], key: &str) -> Option<String> {
+pub(crate) fn field(body: &[&str], key: &str) -> Option<String> {
     let at = body.iter().position(|l| {
         l.strip_prefix(key)
             .is_some_and(|rest| rest.starts_with(':'))
@@ -167,7 +167,7 @@ impl Scan {
 }
 
 /// Entries of `dir`, sorted so the list does not change between runs.
-fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -176,11 +176,10 @@ fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// `(plugin key, install folder)` from Claude Code's plugin registry. Any
-/// other shape (or no file) just yields nothing.
-fn installed_plugins(home: &Path) -> Vec<(String, PathBuf)> {
-    let Ok(text) = std::fs::read_to_string(home.join(".claude/plugins/installed_plugins.json"))
-    else {
+/// `(plugin key, install folder)` from the plugin registry in Claude Code's
+/// config folder. Any other shape (or no file) just yields nothing.
+pub(crate) fn installed_plugins(claude: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(text) = std::fs::read_to_string(claude.join("plugins/installed_plugins.json")) else {
         return Vec::new();
     };
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
@@ -216,7 +215,7 @@ pub(crate) fn list_in(root: Option<&Path>, home: Option<&Path>) -> Vec<SkillEntr
     }
     if let Some(h) = home {
         scan.base(h, "user");
-        for (key, dir) in installed_plugins(h) {
+        for (key, dir) in installed_plugins(&h.join(".claude")) {
             scan.plugin(&dir, &format!("plugin:{key}"));
         }
     }

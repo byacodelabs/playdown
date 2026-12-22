@@ -1,5 +1,6 @@
 mod agent_setup;
 mod agent_usage;
+mod agentcfg;
 mod app_update;
 mod bridge;
 mod claude_history;
@@ -846,6 +847,7 @@ pub fn run() {
             meters::sys_sample,
             agent_setup::agent_providers,
             agent_setup::claude_meter_connect,
+            agentcfg::agentcfg_scan,
             keep_awake::keep_awake_get,
             keep_awake::keep_awake_set,
             agent_usage::agent_usage,

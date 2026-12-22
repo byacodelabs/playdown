@@ -268,6 +268,7 @@
       case "openSettings": settingsOpen = true; break;
       case "browseSkills": skillsOpen = true; break;
       case "browsePrs": prsOpen = true; break;
+      case "agentSetup": groups.openAgentSetup(); break;
       case "toggleMeters": settings.toggleMeters(); break;
       case "toggleVoice": voice.toggle(); break;
       case "toggleKeepAwake": keepAwake.toggle(); break;
