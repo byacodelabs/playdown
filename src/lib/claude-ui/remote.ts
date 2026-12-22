@@ -181,6 +181,8 @@ function simpleWf(wf: WfState): Json {
 function simpleTurn(t: Turn, cwd: string, sid: string): Json {
   const lr = localReply(t);
   const out: Json = { k: t.key, d: t.done };
+  if (t.at) out.ts = t.at;
+  if (t.endAt) out.te = t.endAt;
   if (t.user) {
     const att = splitAttached(t.user.text);
     out.u = clip(att.body, 6000);

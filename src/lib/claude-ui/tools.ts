@@ -281,3 +281,27 @@ export function bgPhase(t: Pick<ToolRow, "bg" | "bgLive">): BgPhase {
 }
 
 export const BG_LABEL: Record<BgPhase, string> = { running: "running", done: "done", failed: "failed", stopped: "stopped", unknown: "no result" };
+
+// ---- time of a message -----------------------------------------------------------
+
+/** "09:15" (or "9:15 AM"): the clock as the system is set to show it. */
+export const fmtClock = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+
+/** The full date and time, with seconds, for a tooltip. */
+export const fmtFull = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: "full", timeStyle: "medium" });
+
+const dayStart = (ms: number) => new Date(new Date(ms).toDateString()).getTime();
+
+/** The divider to show before a message sent at `ms`, when it falls on another day than the one
+ *  before it (`prev`; none for the first message, which only gets one if it is not today). */
+export function dayBreak(prev: number | undefined, ms: number | undefined): string | null {
+  if (ms === undefined) return null;
+  const today = dayStart(Date.now());
+  const day = dayStart(ms);
+  if (prev === undefined ? day === today : dayStart(prev) === day) return null;
+  if (day === today) return "Today";
+  const y = new Date(today);
+  y.setDate(y.getDate() - 1); // calendar yesterday (a day is not always 24 h)
+  if (day === y.getTime()) return "Yesterday";
+  return new Date(ms).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", ...(new Date(ms).getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) });
+}

@@ -1,9 +1,12 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, onMount, setContext, tick } from "svelte";
   import { terminal } from "../stores/terminal.svelte";
+  import { ui } from "../stores/ui.svelte";
+  import { copyText } from "../tauri/clipboard";
   import { claudeUi } from "./store.svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
-  import { fmtDuration, localReply, splitAttached } from "./tools";
+  import { chatLinks } from "./links";
+  import { dayBreak, fmtClock, fmtDuration, fmtFull, localReply, splitAttached } from "./tools";
   import Rows from "./Rows.svelte";
   import PermissionCard from "./PermissionCard.svelte";
   import Composer from "./Composer.svelte";
@@ -22,10 +25,30 @@
 
   // svelte-ignore state_referenced_locally
   const session = claudeUi.get(id);
+  // The chat text asks this to tell which paths exist in the session's folder.
+  setContext("cu-cwd", () => session?.cwd ?? "");
 
   let scroller = $state<HTMLDivElement>();
   let content = $state<HTMLDivElement>();
   let composer = $state<ReturnType<typeof Composer>>();
+
+  // A forked message goes back in the composer, to edit and send again.
+  $effect(() => {
+    if (!composer || !session?.draft) return;
+    composer.insert(session.draft);
+    session.draft = "";
+  });
+
+  /** Right-click on one of your messages. */
+  function messageMenu(e: MouseEvent, key: string, text: string) {
+    // A link or a path in the message keeps its own menu.
+    if ((e.target as HTMLElement).closest("a, code")) return;
+    e.preventDefault();
+    ui.showMenu(e.clientX, e.clientY, [
+      { label: "Fork session from here", action: () => session && void claudeUi.forkFrom(session, key) },
+      { label: "Copy message", action: () => void copyText(text) },
+    ]);
+  }
   /** Following new output (kept at the bottom as it arrives). */
   let stick = $state(true);
   let lastTop = 0;
@@ -142,6 +165,7 @@
   class:focused={layout !== "" && focused}
   style={layout}
   onpointerdown={() => terminal.setActive(id)}
+  use:chatLinks={() => session?.cwd ?? ""}
 >
   {#if lightbox}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -176,8 +200,10 @@
             <div class="cu-faint">Type a message below. Claude Code runs on this computer with your usual settings.</div>
           </div>
         {/if}
-        {#each session.chat.turns as t (t.key)}
+        {#each session.chat.turns as t, i (t.key)}
           {@const lr = localReply(t)}
+          {@const brk = dayBreak(session.chat.turns[i - 1]?.at ?? session.chat.turns[i - 1]?.endAt, t.at ?? t.endAt)}
+          {#if brk}<div class="cu-divider cu-day"><span>{brk}</span></div>{/if}
           <div class="cu-turn">
             {#if lr?.label}
               <div class="cu-divider" title={lr.text}><span>{lr.label}</span></div>
@@ -189,7 +215,7 @@
                 <div class="cu-cmdline">{t.user.text}</div>
               {:else if t.user}
                 {@const att = splitAttached(t.user.text)}
-                <div class="cu-user" data-turn={t.key}>
+                <div class="cu-user" data-turn={t.key} oncontextmenu={(e) => messageMenu(e, t.key, t.user?.text ?? "")}>
                   {#if t.user.pics?.length || att.files.length || t.user.images}
                     <div class="cu-atts">
                       {#each t.user.pics ?? [] as pic, n (n)}
@@ -210,11 +236,17 @@
                   {/if}
                   {att.body}
                 </div>
+                {#if t.at}<div class="cu-time" title={fmtFull(t.at)}>{fmtClock(t.at)}</div>{/if}
               {/if}
               <Rows rows={t.rows} {session} />
             {/if}
-            {#if t.done && t.result?.durationMs && !lr}
-              <div class="cu-turn-meta">{fmtDuration(t.result.durationMs)}{t.result.costUsd ? ` · $${t.result.costUsd.toFixed(2)} total` : ""}</div>
+            {#if t.done && !lr}
+              {@const parts = [
+                t.endAt ? fmtClock(t.endAt) : "",
+                t.result?.durationMs ? fmtDuration(t.result.durationMs) : "",
+                t.result?.durationMs && t.result.costUsd ? `$${t.result.costUsd.toFixed(2)} total` : "",
+              ].filter(Boolean)}
+              {#if parts.length}<div class="cu-turn-meta" title={t.endAt ? fmtFull(t.endAt) : undefined}>{parts.join(" · ")}</div>{/if}
             {/if}
           </div>
         {/each}

@@ -87,6 +87,17 @@ export interface Turn {
   rows: Row[];
   done: boolean;
   result?: { costUsd?: number; durationMs?: number; isError?: boolean };
+  /** The CLI's id of the last reply line in this turn: a place to fork a session from. */
+  lastUuid?: string;
+  /** When the message was sent, and when the newest reply line of the turn was written (ms). */
+  at?: number;
+  endAt?: number;
+}
+
+/** A line's ISO `timestamp` as ms, or undefined. */
+function stamp(v: unknown): number | undefined {
+  const n = typeof v === "string" ? Date.parse(v) : NaN;
+  return Number.isFinite(n) ? n : undefined;
 }
 
 const runningKind = (type: unknown): Running["kind"] => (type === "local_agent" ? "agent" : type === "local_workflow" ? "workflow" : "command");
@@ -386,7 +397,7 @@ export class ChatModel {
     const name = /^\/([\w:-]+)(\s|$)/.exec(text)?.[1];
     const command = name && (!this.commands.length || this.commands.some((c) => c.name === name)) ? `/${name}` : undefined;
     this.stopRequested = false;
-    this.turns.push({ key: nextKey(), user: { text, images: pics.length, command, pics: pics.slice(0, MAX_PICS) }, rows: [], done: false });
+    this.turns.push({ key: nextKey(), user: { text, images: pics.length, command, pics: pics.slice(0, MAX_PICS) }, rows: [], done: false, at: Date.now() });
     this.busy = true;
   }
 
@@ -521,6 +532,11 @@ export class ChatModel {
     const parent = line.parent_tool_use_id ?? null;
     const list = this.target(parent);
     const blocks = Array.isArray(msg.content) ? msg.content : [];
+    if (!parent) {
+      const turn = this.lastTurn();
+      if (line.uuid) turn.lastUuid = line.uuid;
+      turn.endAt = stamp(line.timestamp) ?? (live ? Date.now() : turn.endAt);
+    }
     for (const b of blocks) {
       let existing: Row | undefined;
       if (live && !parent && msg.id) {
@@ -599,11 +615,11 @@ export class ChatModel {
       .map((b: any) => ({ mediaType: b.source.media_type, data: b.source.data }));
     if (cmd) {
       const args = tag(text, "command-args") ?? "";
-      this.turns.push({ key: nextKey(), user: { text: `${cmd} ${args}`.trim(), command: cmd }, rows: [], done: true });
+      this.turns.push({ key: nextKey(), user: { text: `${cmd} ${args}`.trim(), command: cmd }, rows: [], done: true, at: stamp(line.timestamp) });
       return;
     }
     if (!text.trim() && !images) return;
-    this.turns.push({ key: nextKey(), user: { text, images, pics }, rows: [], done: true });
+    this.turns.push({ key: nextKey(), user: { text, images, pics }, rows: [], done: true, at: stamp(line.timestamp) });
   }
 
   private result(line: Line) {
@@ -648,6 +664,24 @@ export class ChatModel {
   }
 
   // ---- history -------------------------------------------------------------
+
+  /** Where a session forked from this message would start: the last reply before it
+   *  (`at`; none when this is the first message). Null if the message is not found. */
+  forkPoint(turnKey: string): { at?: string } | null {
+    const i = this.turns.findIndex((t) => t.key === turnKey);
+    if (i < 0) return null;
+    for (let j = i - 1; j >= 0; j--) {
+      const u = this.turns[j].lastUuid;
+      if (u) return { at: u };
+    }
+    return {};
+  }
+
+  /** Keep the conversation up to the reply `uuid` (a fork starts there). */
+  cutAfter(uuid: string) {
+    const i = this.turns.findIndex((t) => t.lastUuid === uuid);
+    if (i >= 0) this.turns = this.turns.slice(0, i + 1);
+  }
 
   /** Load a transcript (JSON lines from Claude Code's session file). */
   loadTranscript(text: string, truncated: boolean) {

@@ -170,7 +170,7 @@ fn no_window(cmd: &mut Command) {
 }
 
 /// The stream-json arguments, the same ones the Agent SDK passes.
-fn claude_args(resume: Option<&str>, model: Option<&str>, mode: Option<&str>) -> Vec<String> {
+fn claude_args(resume: Option<&str>, fork_at: Option<&str>, model: Option<&str>, mode: Option<&str>) -> Vec<String> {
     let mut a: Vec<String> = [
         "-p",
         "--output-format",
@@ -191,6 +191,12 @@ fn claude_args(resume: Option<&str>, model: Option<&str>, mode: Option<&str>) ->
     if let Some(id) = resume.filter(|s| is_session_id(s)) {
         a.push("--resume".into());
         a.push(id.into());
+        // A fork: a new session holding the conversation up to the reply `fork_at`.
+        if let Some(at) = fork_at.filter(|s| is_session_id(s)) {
+            a.push("--fork-session".into());
+            a.push("--resume-session-at".into());
+            a.push(at.into());
+        }
     }
     if let Some(m) = model.filter(|s| is_plain_word(s)) {
         a.push("--model".into());
@@ -270,13 +276,14 @@ pub fn claude_open(
     id: String,
     cwd: String,
     resume: Option<String>,
+    fork_at: Option<String>,
     model: Option<String>,
     permission_mode: Option<String>,
 ) -> Result<(), String> {
     if !std::path::Path::new(&cwd).is_dir() {
         return Err(format!("Folder not found: {cwd}"));
     }
-    let args = claude_args(resume.as_deref(), model.as_deref(), permission_mode.as_deref());
+    let args = claude_args(resume.as_deref(), fork_at.as_deref(), model.as_deref(), permission_mode.as_deref());
     let mut cmd = build_command(&args);
     cmd.current_dir(&cwd);
     let emit: Emit = Arc::new(move |event, payload| {
@@ -445,7 +452,7 @@ mod tests {
 
     #[test]
     fn args_carry_the_stream_json_flags() {
-        let a = claude_args(None, None, None);
+        let a = claude_args(None, None, None, None);
         for f in ["-p", "--input-format", "--output-format", "--permission-prompt-tool=stdio"] {
             assert!(a.iter().any(|x| x == f), "missing {f}");
         }
@@ -454,7 +461,7 @@ mod tests {
 
     #[test]
     fn bypass_is_selectable_but_never_the_default() {
-        let a = claude_args(None, None, None);
+        let a = claude_args(None, None, None, None);
         assert!(a.iter().any(|x| x == "--allow-dangerously-skip-permissions"));
         assert!(!a.iter().any(|x| x == "--dangerously-skip-permissions"));
         assert!(!a.iter().any(|x| x == "--permission-mode"));
@@ -463,15 +470,27 @@ mod tests {
     #[test]
     fn resume_takes_only_a_session_id() {
         let id = "de9012c2-dbee-439e-b96c-52bf6e7efaf6";
-        let a = claude_args(Some(id), None, None);
+        let a = claude_args(Some(id), None, None, None);
         assert!(a.windows(2).any(|w| w[0] == "--resume" && w[1] == id));
-        let bad = claude_args(Some("x; rm -rf ~"), Some("opus; ls"), Some("$(id)"));
+        let bad = claude_args(Some("x; rm -rf ~"), Some("y"), Some("opus; ls"), Some("$(id)"));
         assert!(!bad.iter().any(|x| x == "--resume" || x == "--model" || x == "--permission-mode"));
     }
 
     #[test]
+    fn a_fork_needs_a_session_and_a_uuid() {
+        let id = "de9012c2-dbee-439e-b96c-52bf6e7efaf6";
+        let at = "f3260f77-33f5-4cde-88d7-0612fa243d6b";
+        let a = claude_args(Some(id), Some(at), None, None);
+        assert!(a.iter().any(|x| x == "--fork-session"));
+        assert!(a.windows(2).any(|w| w[0] == "--resume-session-at" && w[1] == at));
+        // not a uuid, or nothing to resume: no fork flags
+        assert!(!claude_args(Some(id), Some("x; ls"), None, None).iter().any(|x| x == "--fork-session"));
+        assert!(!claude_args(None, Some(at), None, None).iter().any(|x| x == "--resume-session-at"));
+    }
+
+    #[test]
     fn model_and_mode_pass_when_plain() {
-        let a = claude_args(None, Some("claude-opus-5-5[1m]"), Some("acceptEdits"));
+        let a = claude_args(None, None, Some("claude-opus-5-5[1m]"), Some("acceptEdits"));
         assert!(a.windows(2).any(|w| w[0] == "--model" && w[1] == "claude-opus-5-5[1m]"));
         assert!(a.windows(2).any(|w| w[0] == "--permission-mode" && w[1] == "acceptEdits"));
     }

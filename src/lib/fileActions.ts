@@ -6,6 +6,7 @@ import { copyText } from "./tauri/clipboard";
 import { deletePath, renamePath, importFile, splitRemote } from "./tauri/fs";
 import { invoke } from "@tauri-apps/api/core";
 import { isHtml } from "./fileKind";
+import { REVEAL_LABEL, reveal } from "./reveal";
 import type { FileNode } from "./types";
 
 export function parentDir(p: string): string {
@@ -243,6 +244,9 @@ export function nodeMenuItems(node: FileNode): MenuItem[] {
     { label: "New Folder…", action: () => promptNewEntry(dir, true) },
     { label: "Delete", danger: true, separator: true, action: () => void deleteEntries([node.path]) },
   ];
+  if (!splitRemote(node.path)) {
+    items.unshift({ label: REVEAL_LABEL, action: () => reveal(node.path) });
+  }
   if (!node.is_dir && isHtml(node.path) && !splitRemote(node.path)) {
     items.unshift({ label: "Open in Browser", action: () => openInBrowser(node.path) });
   }

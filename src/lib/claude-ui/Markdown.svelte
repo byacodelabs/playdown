@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onMount } from "svelte";
-  import { openUrl } from "@tauri-apps/plugin-opener";
+  import { getContext, onMount } from "svelte";
   import { render, ensureHighlighter } from "../markdown/render";
+  import { markPaths } from "./links";
 
   // Playdown's own renderer (raw HTML off) and .markdown-body styles.
   let { text }: { text: string } = $props();
@@ -18,15 +18,19 @@
     return render(text).html.replace(/<a href="https?:\/\/([^"]+)">\1<\/a>/g, "$1");
   });
 
-  // Links open in the browser; the app window never navigates away.
-  function onClick(e: MouseEvent) {
-    const a = (e.target as HTMLElement).closest("a");
-    if (!a) return;
-    e.preventDefault();
-    const href = a.getAttribute("href") ?? "";
-    if (/^https?:\/\//i.test(href)) void openUrl(href);
-  }
+  // Paths that exist on this computer look like links (⌘-click shows them in the file manager).
+  const cwd = getContext<(() => string) | undefined>("cu-cwd");
+  let box: HTMLElement | undefined = $state();
+  $effect(() => {
+    void html;
+    const el = box;
+    const dir = cwd?.();
+    if (!el || !dir) return;
+    // A message streams in token by token: wait for it to settle.
+    const timer = setTimeout(() => void markPaths(el, dir), 250);
+    return () => clearTimeout(timer);
+  });
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="markdown-body cu-md" onclick={onClick}>{@html html}</div>
+<!-- Link clicks are handled by the transcript (links.ts). -->
+<div class="markdown-body cu-md" bind:this={box}>{@html html}</div>
