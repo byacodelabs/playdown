@@ -3,6 +3,7 @@
   import { terminal } from "../stores/terminal.svelte";
   import { claudeUi } from "./store.svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
+  import { chatLinks } from "./links";
   import { fmtDuration, localReply, splitAttached } from "./tools";
   import Rows from "./Rows.svelte";
   import PermissionCard from "./PermissionCard.svelte";
@@ -142,6 +143,7 @@
   class:focused={layout !== "" && focused}
   style={layout}
   onpointerdown={() => terminal.setActive(id)}
+  use:chatLinks={() => session?.cwd ?? ""}
 >
   {#if lightbox}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->

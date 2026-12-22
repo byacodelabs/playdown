@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { openUrl } from "@tauri-apps/plugin-opener";
   import { render, ensureHighlighter } from "../markdown/render";
 
   // Playdown's own renderer (raw HTML off) and .markdown-body styles.
@@ -18,15 +17,7 @@
     return render(text).html.replace(/<a href="https?:\/\/([^"]+)">\1<\/a>/g, "$1");
   });
 
-  // Links open in the browser; the app window never navigates away.
-  function onClick(e: MouseEvent) {
-    const a = (e.target as HTMLElement).closest("a");
-    if (!a) return;
-    e.preventDefault();
-    const href = a.getAttribute("href") ?? "";
-    if (/^https?:\/\//i.test(href)) void openUrl(href);
-  }
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="markdown-body cu-md" onclick={onClick}>{@html html}</div>
+<!-- Link clicks are handled by the transcript (links.ts). -->
+<div class="markdown-body cu-md">{@html html}</div>
