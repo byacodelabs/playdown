@@ -29,6 +29,30 @@
   min-height: 0;
   overflow-y: auto;
 }
+/* Shown once you scroll up: back to the newest message, following again. */
+.cu-latest {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+.cu-latest:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
 /* Your last message that scrolled out of view, pinned at the top. */
 .cu-pin-row {
   position: absolute;

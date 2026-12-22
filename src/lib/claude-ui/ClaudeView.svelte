@@ -26,16 +26,35 @@
   let scroller = $state<HTMLDivElement>();
   let content = $state<HTMLDivElement>();
   let composer = $state<ReturnType<typeof Composer>>();
-  let stick = true;
+  /** Following new output (kept at the bottom as it arrives). */
+  let stick = $state(true);
+  let lastTop = 0;
   /** A picture opened full size (data URL), or null. */
   let lightbox = $state<string | null>(null);
 
-  // Stick to the bottom while new output arrives, unless the user scrolled up.
+  // Stick to the bottom while new output arrives, until you scroll up. Only
+  // scrolling up lets go: output that lands between two scroll events also
+  // leaves the view short of the bottom for a moment, and reading that as
+  // "scrolled away" stopped the chat following a fast reply.
   function onScroll() {
     if (!scroller) return;
-    stick = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
+    const top = scroller.scrollTop;
+    const gap = scroller.scrollHeight - top - scroller.clientHeight;
+    if (top < lastTop - 1 && gap > 2) stick = false;
+    else if (gap < 40) stick = true;
+    lastTop = top;
     schedulePin();
   }
+  function toLatest() {
+    if (!scroller) return;
+    stick = true;
+    scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
+  }
+  // Sending a message brings the chat back to the bottom to follow the reply.
+  $effect(() => {
+    const t = session?.chat.turns.at(-1);
+    if (t?.user && !t.done) stick = true;
+  });
 
   // Your message stays pinned at the top once it scrolls out of view, until
   // the next one of yours comes up and pushes it out.
@@ -136,6 +155,12 @@
       <div class="cu-pin-row" style:transform="translateY({pinned.shift}px)">
         <button class="cu-pinned" bind:clientHeight={pinH} onclick={jumpToPinned} title="Go to this message"><span class="cu-pinned-text">{pinned.text}</span></button>
       </div>
+    {/if}
+    {#if !stick}
+      <button class="cu-latest" onclick={toLatest} title="Jump to the latest message and follow new output">
+        <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v10M3.5 8.5 8 13l4.5-4.5" /></svg>
+        Latest
+      </button>
     {/if}
     <div class="cu-scroll" bind:this={scroller} onscroll={onScroll}>
       <div class="cu-content" bind:this={content}>
