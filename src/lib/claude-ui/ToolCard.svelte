@@ -1,13 +1,15 @@
 <script lang="ts">
   import type { ToolRow } from "./model.svelte";
   import type { ClaudeUiSession } from "./session.svelte";
-  import { toolTitle, toolDiff, isAgentTool, relPath, bgPhase, BG_LABEL, fmtTokens, fmtDuration } from "./tools";
+  import { toolTitle, toolDiff, isAgentTool, relPath, bgPhase, BG_LABEL, agentStep, fmtTokens, fmtDuration } from "./tools";
+  import { ticking } from "./ticking.svelte";
+  import { shortDuration } from "./workflow";
   import Markdown from "./Markdown.svelte";
   import Rows from "./Rows.svelte";
 
   let { tool, session, depth = 0 }: { tool: ToolRow; session: ClaudeUiSession; depth?: number } = $props();
 
-  const OPEN_BY_DEFAULT = new Set(["Edit", "MultiEdit", "Write", "TodoWrite", "Task", "Agent", "ExitPlanMode", "AskUserQuestion"]);
+  const OPEN_BY_DEFAULT = new Set(["Edit", "MultiEdit", "Write", "TodoWrite", "ExitPlanMode", "AskUserQuestion"]);
   // svelte-ignore state_referenced_locally
   let open = $state(OPEN_BY_DEFAULT.has(tool.name) && depth === 0);
   let full = $state(false);
@@ -16,6 +18,10 @@
   const phase = $derived(tool.background ? bgPhase(tool) : null);
   // A background Agent call is done as soon as it is launched; it is running until its report arrives.
   const running = $derived(phase ? phase === "running" : !tool.done);
+  const agent = $derived(isAgentTool(tool.name));
+  /** A working agent says what it does and for how long, also while its card is closed. */
+  const atWork = $derived(agent && running);
+  const clock = ticking(() => atWork);
   const report = $derived(tool.bg?.result ?? tool.result);
   const stats = $derived(
     [
@@ -24,7 +30,6 @@
       tool.bg?.ms ? fmtDuration(tool.bg.ms) : "",
     ].filter(Boolean).join(" · "),
   );
-  const agent = $derived(isAgentTool(tool.name));
   const diff = $derived(open ? toolDiff(tool) : null);
   const i = $derived(tool.input ?? {});
   const output = $derived.by(() => {
@@ -77,6 +82,11 @@
     </span>
     <span class="cu-tool-verb">{title.verb}</span>
     <span class="cu-tool-detail">{title.detail}</span>
+    {#if atWork}
+      <span class="cu-tool-note">{shortDuration(Math.max(0, clock.now - tool.startedAt))}</span>
+    {:else if phase && tool.bg?.ms}
+      <span class="cu-tool-note">{shortDuration(tool.bg.ms)}</span>
+    {/if}
     {#if phase}<span class="cu-tool-bg {phase}">{BG_LABEL[phase]}</span>
     {:else if tool.bg}<span class="cu-tool-bg">{tool.bg.status}</span>{/if}
     {#if tool.name === "Read" && tool.meta?.file?.numLines}
@@ -84,6 +94,9 @@
     {/if}
     <span class="cu-chev" class:open>›</span>
   </button>
+  {#if atWork && !open}
+    <div class="cu-agent-now">{agentStep(tool, session.cwd)}</div>
+  {/if}
 
   {#if open}
     <div class="cu-tool-body">

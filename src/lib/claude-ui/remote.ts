@@ -13,7 +13,7 @@ import type { Pic, Row, ToolRow, Turn } from "./model.svelte";
 import type { Json, PermissionRequest } from "./protocol";
 import { MODE_INFO } from "./protocol";
 import { agentFailed, agentLine, agentRunning, phaseView, wfRunning, type WfState } from "./workflow";
-import { EFFORT_LEVELS, alwaysLabel, hiddenTool, isAgentTool, localReply, modelChoices, prettyModel, splitAttached, toolDiff, toolTitle } from "./tools";
+import { BG_LABEL, EFFORT_LEVELS, agentStep, alwaysLabel, bgPhase, hiddenTool, isAgentTool, localReply, modelChoices, prettyModel, splitAttached, toolDiff, toolTitle } from "./tools";
 
 /** Only the recent turns go to a phone. */
 export const MAX_TURNS = 40;
@@ -100,7 +100,12 @@ function simpleTool(t: ToolRow, cwd: string, depth: number): Json {
     d: clip(title.detail, 300),
     s: !t.done ? "run" : t.isError ? "err" : "ok",
   };
-  if (t.bg) out.bg = t.bg.status;
+  if (t.bg || isAgentTool(t.name)) out.id = t.id; // the background list jumps to it
+  const phase = t.background ? bgPhase(t) : null;
+  if (phase) {
+    out.s = phase === "running" ? "run" : phase === "failed" ? "err" : phase === "done" ? "ok" : "off";
+    out.bg = BG_LABEL[phase];
+  } else if (t.bg) out.bg = t.bg.status;
   if (t.name === "Workflow" && t.wf) {
     // (A Workflow call that failed has no run: it goes the generic way below, with its error.)
     out.id = t.id;
@@ -116,7 +121,10 @@ function simpleTool(t: ToolRow, cwd: string, depth: number): Json {
   } else if (t.name === "ExitPlanMode") {
     out.plan = clip(i.plan, 6000);
   } else if (isAgentTool(t.name)) {
-    if (t.result) out.res = clip(t.result, 3000);
+    if (out.s === "run") out.now = clip(agentStep(t, cwd), 200);
+    else if (t.bg?.ms) out.ms = t.bg.ms;
+    const report = t.bg?.result ?? t.result;
+    if (report) out.res = clip(report, 3000);
     if (depth < 2) {
       const kids = t.children.slice(-MAX_NESTED_ROWS).map((c) => simpleRow(c, cwd, depth + 1)).filter(Boolean);
       if (kids.length) out.kids = kids;
@@ -236,7 +244,18 @@ function simpleMeta(s: ClaudeUiSession): Json {
     levels: EFFORT_LEVELS.map((l) => [l.v, l.label]),
     modes: MODE_INFO.map((m) => [m.mode, m.label, m.hint, !!m.danger]),
     ultraOk: c.commands.some((x) => x.name === "effort" && !!x.argumentHint?.includes("ultracode")),
-    // Running workflows, for the pill above the composer.
+    // Agents and commands in the background, for the bar above the composer.
+    bg: c.running
+      .filter((r) => r.kind !== "workflow")
+      .map((r) => ({
+        id: r.toolId ?? "",
+        k: r.kind === "agent" ? "agent" : "cmd",
+        nm: clip(r.name, 120),
+        ty: r.kind === "agent" ? clip(String(c.toolRow(r.toolId)?.input?.subagent_type ?? ""), 60) : "",
+        ln: r.kind === "agent" ? clip(agentStep(c.toolRow(r.toolId), s.cwd), 200) : "",
+        el: sinceMs(r.startedAt),
+      })),
+    // Running workflows, for the same bar.
     wfs: c.wfTools
       .filter((t) => wfRunning(t.wf))
       .map((t) => ({

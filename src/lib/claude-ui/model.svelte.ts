@@ -60,6 +60,18 @@ export interface BgState {
   toolUses?: number;
   ms?: number;
 }
+/** Work that goes on apart from the turn: background agents, workflows and commands
+ *  (and an agent the turn is waiting for). */
+export interface Running {
+  id: string;
+  kind: "agent" | "workflow" | "command";
+  name: string;
+  startedAt: number;
+  /** The tool call that started it. */
+  toolId?: string;
+  /** The turn waits for it: not on the CLI's list of background work. */
+  waits?: boolean;
+}
 export type Row = TextRow | ThinkingRow | NoticeRow | CompactRow | ToolRow | TaskLineRow;
 
 /** A picture on one of your messages (kept so it can be shown and opened). */
@@ -87,6 +99,8 @@ function stamp(v: unknown): number | undefined {
   const n = typeof v === "string" ? Date.parse(v) : NaN;
   return Number.isFinite(n) ? n : undefined;
 }
+
+const runningKind = (type: unknown): Running["kind"] => (type === "local_agent" ? "agent" : type === "local_workflow" ? "workflow" : "command");
 
 let keySeq = 0;
 const nextKey = () => `k${++keySeq}`;
@@ -127,8 +141,10 @@ export class ChatModel {
   /** The transcript started before what was loaded. */
   truncated = $state(false);
 
-  /** Workflow calls of this chat (for the "workflows running" pill). */
+  /** Workflow calls of this chat (for the bar above the composer). */
   wfTools = $state<ToolRow[]>([]);
+  /** What runs right now apart from the turn itself. */
+  running = $state<Running[]>([]);
 
   private tools = new Map<string, ToolRow>();
   private byTaskId = new Map<string, ToolRow>();
@@ -149,6 +165,64 @@ export class ChatModel {
   private lastTurn(): Turn {
     if (!this.turns.length) this.turns.push({ key: nextKey(), rows: [], done: false });
     return this.turns[this.turns.length - 1];
+  }
+
+  /** Where Claude's own activity goes, with no prompt of yours to answer: a turn of its
+   *  own, so the one that ended keeps its duration and cost. */
+  private ownTurn(): Turn {
+    const last = this.turns[this.turns.length - 1];
+    if (last && (!last.done || (!last.user && !last.result))) return last;
+    this.turns.push({ key: nextKey(), rows: [], done: true });
+    return this.turns[this.turns.length - 1];
+  }
+
+  /** Claude started working without a prompt: a background task reported back. */
+  private wake() {
+    if (this.busy) return;
+    this.busy = true;
+    this.stopRequested = false;
+    this.ownTurn().done = false;
+  }
+
+  /** Agents or workflows are at work. Commands do not count: a dev server runs for days. */
+  get agentsRunning(): boolean {
+    return this.running.some((r) => r.kind !== "command");
+  }
+
+  toolRow(id: string | undefined): ToolRow | undefined {
+    return id ? this.tools.get(id) : undefined;
+  }
+
+  /** The CLI's full list of background work, sent on every change. */
+  private listRunning(list: Json[]) {
+    const had = new Map(this.running.map((r) => [r.id, r]));
+    const waits = this.running.filter((r) => r.waits && !list.some((x) => x.task_id === r.id));
+    this.running = [
+      ...waits,
+      ...list.map((x): Running => ({
+        id: String(x.task_id),
+        kind: runningKind(x.task_type),
+        name: String(x.description ?? ""),
+        startedAt: had.get(x.task_id)?.startedAt ?? (typeof x.start_time === "number" ? x.start_time : Date.now()),
+        toolId: had.get(x.task_id)?.toolId,
+      })),
+    ];
+  }
+
+  /** task_* events: what the list does not say (the tool call, an agent the turn waits
+   *  for), and all of it for a CLI too old to send the list. */
+  private trackRunning(line: Line, st: string) {
+    const at = this.running.findIndex((r) => r.id === line.task_id);
+    if (st === "task_notification") {
+      if (at >= 0) this.running.splice(at, 1);
+    } else if (st === "task_started" && typeof line.task_id === "string") {
+      const kind = runningKind(line.task_type);
+      const waits = line.is_backgrounded === false;
+      if (at >= 0) this.running[at].toolId = line.tool_use_id;
+      else if (!line.owned_by_subagent && !(waits && kind === "command")) {
+        this.running.push({ id: line.task_id, kind, name: String(line.description ?? ""), startedAt: Date.now(), toolId: line.tool_use_id, waits });
+      }
+    }
   }
 
   /** Where rows of this line go: under a parent tool call, or the turn. */
@@ -172,7 +246,15 @@ export class ChatModel {
       if (this.endedTasks.has(taskId)) return;
       this.endedTasks.add(taskId);
     }
-    this.push(this.target(parent), { kind: "taskline", key: nextKey(), ...taskLine(summary, status) });
+    const rows = parent || this.busy || this.loadingHistory ? this.target(parent) : this.ownTurn().rows;
+    this.push(rows, { kind: "taskline", key: nextKey(), ...taskLine(summary, status) });
+  }
+
+  /** An agent's report belongs in its card; the chat only says that it ended. */
+  private endText(t: ToolRow | undefined, status: string | undefined, summary: unknown): unknown {
+    if (!t?.background) return summary;
+    const how = !status || status === "completed" ? "finished" : status === "failed" ? "failed" : "was stopped";
+    return `Agent "${t.input?.description || "Agent"}" ${how}`;
   }
 
   /** The run of a Workflow call, made on first need. */
@@ -341,7 +423,16 @@ export class ChatModel {
       this.push(this.lastTurn().rows, { kind: "compact", key: nextKey() });
       return;
     }
+    if (st === "status") {
+      if (line.status === "requesting") this.wake();
+      return;
+    }
+    if (st === "background_tasks_changed") {
+      if (Array.isArray(line.tasks)) this.listRunning(line.tasks);
+      return;
+    }
     if (st === "task_started" || st === "task_progress" || st === "task_updated" || st === "task_notification") {
+      this.trackRunning(line, st);
       const tid = line.tool_use_id ?? line.toolUseId;
       const t = tid ? this.tools.get(tid) : undefined;
       // A subagent's own commands (a workflow's agents run many) are not rows of this
@@ -359,11 +450,9 @@ export class ChatModel {
           t.bg.tokens = n(u.total_tokens) ?? t.bg.tokens;
           t.bg.toolUses = n(u.tool_uses) ?? t.bg.toolUses;
           t.bg.ms = n(u.duration_ms) ?? n(line.duration_ms) ?? t.bg.ms;
-          // The card shows the report; a separate "Task ..." line would only repeat it.
-          if (t.bg.result) return;
         }
       }
-      if (st === "task_notification" && !line.owned_by_subagent) this.taskEnded(line.summary ?? summary, line.status, line.task_id);
+      if (st === "task_notification" && !line.owned_by_subagent) this.taskEnded(this.endText(t, line.status, line.summary ?? summary), line.status, line.task_id);
       return;
     }
     if (st === "informational") {
@@ -388,6 +477,7 @@ export class ChatModel {
   private streamEvent(line: Line) {
     if (line.parent_tool_use_id) return; // subagents show their final messages
     const ev = line.event ?? {};
+    if (ev.type === "message_start") this.wake(); // first: it may open the turn these rows go to
     const list = this.lastTurn().rows;
     switch (ev.type) {
       case "message_start":
@@ -511,7 +601,7 @@ export class ChatModel {
           ms: num("duration_ms"),
         };
       }
-      this.taskEnded(summary, status, tag(text, "task-id"), line.parent_tool_use_id);
+      this.taskEnded(this.endText(t, status, summary), status, tag(text, "task-id"), line.parent_tool_use_id);
       return;
     }
     if (live) return; // our own prompts are added by addUser
@@ -535,6 +625,7 @@ export class ChatModel {
   private result(line: Line) {
     this.busy = false;
     this.settle();
+    this.running = this.running.filter((r) => !r.waits);
     const t = this.lastTurn();
     t.done = true;
     t.result = { costUsd: line.total_cost_usd, durationMs: line.duration_ms, isError: !!line.is_error };
@@ -555,6 +646,7 @@ export class ChatModel {
   ended(message?: string) {
     this.busy = false;
     this.settle();
+    this.running = [];
     for (const t of this.wfTools) {
       const wf = t.wf;
       if (wf?.status !== "running") continue;
@@ -569,13 +661,6 @@ export class ChatModel {
       }
     }
     if (message) this.notice(message, "error");
-  }
-
-  /** Background agents (Agent calls) of this chat, in launch order. */
-  get bgAgents(): ToolRow[] {
-    const out: ToolRow[] = [];
-    for (const t of this.turns) for (const r of t.rows) if (r.kind === "tool" && r.background) out.push(r);
-    return out;
   }
 
   // ---- history -------------------------------------------------------------

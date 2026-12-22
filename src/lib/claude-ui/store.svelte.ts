@@ -18,7 +18,7 @@ export interface TermClaude {
   busy: boolean;
 }
 
-const BUSY = "Claude is working. Wait until the turn ends (or stop it), then try again.";
+const BUSY = "Claude or one of its agents is working. Wait until it ends (or stop it), then try again.";
 
 /** A row's status and title follow its chat session. */
 function hooksFor(id: string): SessionHooks {

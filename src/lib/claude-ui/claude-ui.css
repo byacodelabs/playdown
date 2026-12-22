@@ -39,19 +39,19 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 12px;
-  border: 1px solid var(--border);
+  padding: 5px 13px;
+  border: none;
   border-radius: 999px;
-  background: var(--bg-elev);
-  color: var(--text-muted);
+  background: var(--highlight-bg);
+  color: var(--highlight-fg);
   font: inherit;
   font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
 }
 .cu-latest:hover {
-  background: var(--bg-hover);
-  color: var(--text);
+  filter: brightness(1.12);
 }
 /* Your last message that scrolled out of view, pinned at the top. */
 .cu-pin-row {
@@ -323,6 +323,16 @@
 }
 .cu-bg-stats {
   padding-top: 4px;
+}
+/* A closed agent card: what the agent is doing. */
+.cu-agent-now {
+  padding: 0 9px 6px 28px;
+  margin-top: -2px;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cu-chev {
   color: var(--text-faint);
@@ -1400,31 +1410,69 @@
   color: var(--danger);
 }
 
-/* Running workflows, above the composer. */
-.cu-pill-wrap {
+/* What runs in the background, above the composer. */
+.cu-run-wrap {
   position: relative;
-  display: flex;
-  justify-content: center;
   margin-bottom: 6px;
 }
-.cu-agents-pill {
-  display: inline-flex;
+.cu-run {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--bg-elev);
-  color: var(--text-muted);
-  font-size: 11.5px;
-  padding: 3px 11px;
+  gap: 8px;
+  width: 100%;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-elev));
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 6px 11px;
+  text-align: left;
   cursor: pointer;
 }
-.cu-agents-pill:hover {
-  background: var(--bg-hover);
-  color: var(--text);
+.cu-run.quiet {
+  border-color: var(--border);
+  background: var(--bg-elev);
 }
-.cu-agents-pill .tt-spin {
+.cu-run:hover {
+  background: color-mix(in srgb, var(--accent) 20%, var(--bg-elev));
+}
+.cu-run.quiet:hover {
+  background: var(--bg-hover);
+}
+.cu-run-wrap .tt-spin {
   color: var(--accent);
+  flex-shrink: 0;
+}
+.cu-run-head {
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cu-run-detail {
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cu-run-time {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.cu-run-dot {
+  width: 7px;
+  height: 7px;
+  margin: 0 2.5px;
+  border-radius: 50%;
+  background: #3fb950;
+  flex-shrink: 0;
 }
 .cu-pop {
   position: absolute;
