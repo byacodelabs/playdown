@@ -261,3 +261,17 @@ export function splitAttached(text: string): { body: string; files: { name: stri
   if (!paths.length) return { body: text, files: [] };
   return { body: text.slice(0, m.index), files: paths.map((path) => ({ path, name: path.slice(path.lastIndexOf("/") + 1) })) };
 }
+
+export type BgPhase = "running" | "done" | "failed" | "stopped" | "unknown";
+
+/** Where a background Agent call stands. Replayed from a transcript, a task that
+ *  never reported back is "unknown", not "running". */
+export function bgPhase(t: Pick<ToolRow, "bg" | "bgLive">): BgPhase {
+  const s = (t.bg?.status ?? "").toLowerCase();
+  if (/^(completed|done|success)/.test(s)) return "done";
+  if (/^(failed|error)/.test(s)) return "failed";
+  if (/^(stopped|killed|cancel)/.test(s)) return "stopped";
+  return t.bgLive ? "running" : "unknown";
+}
+
+export const BG_LABEL: Record<BgPhase, string> = { running: "running", done: "done", failed: "failed", stopped: "stopped", unknown: "no result" };
