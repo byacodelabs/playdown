@@ -153,6 +153,12 @@ export function fmtDuration(ms: number): string {
   return `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
+/** Time of day as hh:mm:ss, 24 hours. */
+export function clock(ms: number): string {
+  const d = new Date(ms);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+}
+
 export function ago(ms: number): string {
   const d = (Date.now() - ms) / 1000;
   if (d < 60) return "just now";
