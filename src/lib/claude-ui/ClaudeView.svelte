@@ -3,8 +3,7 @@
   import { terminal } from "../stores/terminal.svelte";
   import { claudeUi } from "./store.svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
-  import { clock, fmtDuration, localReply, splitAttached } from "./tools";
-  import type { Turn } from "./model.svelte";
+  import { fmtDuration, localReply, splitAttached } from "./tools";
   import Rows from "./Rows.svelte";
   import PermissionCard from "./PermissionCard.svelte";
   import Composer from "./Composer.svelte";
@@ -45,14 +44,6 @@
     else if (gap < 40) stick = true;
     lastTop = top;
     schedulePin();
-  }
-  /** Under a finished turn: when it ended, how long it took, the cost so far. */
-  function turnMeta(t: Turn): string {
-    const parts: string[] = [];
-    if (t.endedAt) parts.push(clock(t.endedAt));
-    if (t.result?.durationMs) parts.push(fmtDuration(t.result.durationMs));
-    if (t.result?.costUsd) parts.push(`$${t.result.costUsd.toFixed(2)} total`);
-    return parts.join(" · ");
   }
   function toLatest() {
     if (!scroller) return;
@@ -218,13 +209,12 @@
                     </div>
                   {/if}
                   {att.body}
-                  {#if t.user.at}<div class="cu-time" title={new Date(t.user.at).toLocaleString()}>{clock(t.user.at)}</div>{/if}
                 </div>
               {/if}
               <Rows rows={t.rows} {session} />
             {/if}
-            {#if t.done && !lr && (t.endedAt || t.result?.durationMs)}
-              <div class="cu-turn-meta" title={t.endedAt ? new Date(t.endedAt).toLocaleString() : undefined}>{turnMeta(t)}</div>
+            {#if t.done && t.result?.durationMs && !lr}
+              <div class="cu-turn-meta">{fmtDuration(t.result.durationMs)}{t.result.costUsd ? ` · $${t.result.costUsd.toFixed(2)} total` : ""}</div>
             {/if}
           </div>
         {/each}

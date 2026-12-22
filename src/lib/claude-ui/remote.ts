@@ -80,11 +80,11 @@ function simpleRow(r: Row, cwd: string, depth: number): Json | null {
     case "thinking":
       return { t: "think", on: r.streaming, ms: r.ms ?? 0 };
     case "notice":
-      return { t: "note", l: r.level, x: clip(r.text, 2000), ...(r.at && r.level === "error" ? { at: r.at } : {}) };
+      return { t: "note", l: r.level, x: clip(r.text, 2000) };
     case "compact":
       return { t: "compact" };
     case "taskline":
-      return { t: "tl", w: r.what, n: clip(r.name, 300), ok: r.ok, e: r.end, ...(r.at ? { at: r.at } : {}) };
+      return { t: "tl", w: r.what, n: clip(r.name, 300), ok: r.ok, e: r.end };
     case "tool":
       return hiddenTool(r.name) ? null : simpleTool(r, cwd, depth);
   }
@@ -180,7 +180,6 @@ function simpleTurn(t: Turn, cwd: string, sid: string): Json {
     if (t.user.images) out.i = t.user.images;
     if (t.user.pics?.length) out.ims = t.user.pics.map((p, n) => thumbOf(`${sid}:${t.key}:${n}`, p));
     if (t.user.command) out.c = t.user.command;
-    if (t.user.at) out.ts = t.user.at;
   }
   if (lr) {
     out.div = lr.label ?? lr.text; // a divider on the phone too
@@ -188,7 +187,6 @@ function simpleTurn(t: Turn, cwd: string, sid: string): Json {
     out.rows = t.rows.map((r) => simpleRow(r, cwd, 0)).filter(Boolean);
   }
   if (t.done && t.result?.durationMs && !lr) out.ms = t.result.durationMs;
-  if (t.done && t.endedAt && !lr) out.te = t.endedAt;
   return out;
 }
 
