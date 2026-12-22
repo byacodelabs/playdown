@@ -55,11 +55,17 @@ export class ClaudeUiSession {
   private pendingCtl = new Map<string, (r: Json) => void>();
   private pendingErr = new Map<string, (message: string) => void>();
 
-  constructor(id: string, cwd: string, hooks: SessionHooks, resumeId?: string) {
+  /** Text to put in the composer when the view opens (a forked message). */
+  draft = "";
+  /** A session forked from another: where it starts (nothing before `at` is kept out). */
+  private fork: { id: string; at: string } | null;
+
+  constructor(id: string, cwd: string, hooks: SessionHooks, resumeId?: string, fork?: { id: string; at: string }) {
     this.id = id;
     this.cwd = cwd;
     this.hooks = hooks;
     this.resumeId = resumeId ?? null;
+    this.fork = fork ?? null;
   }
 
   get sessionId(): string | null {
@@ -74,7 +80,7 @@ export class ClaudeUiSession {
 
   /** Busy sessions can't move to a terminal (it would cut off the turn). */
   get canHandOff(): boolean {
-    return !!this.sessionId && !this.chat.busy && !this.pending.length && !this.starting;
+    return !!this.sessionId && !this.fork && !this.chat.busy && !this.pending.length && !this.starting;
   }
 
   private emitStatus() {
@@ -83,7 +89,8 @@ export class ClaudeUiSession {
 
   /** Show a past session's transcript (the process starts on first send). */
   async loadHistory(title?: string) {
-    if (!this.resumeId) return;
+    const from = this.fork?.id ?? this.resumeId;
+    if (!from) return;
     if (title) {
       this.titled = true;
       this.hooks.title(title);
@@ -92,10 +99,14 @@ export class ClaudeUiSession {
     try {
       const t = await invoke<{ text: string; truncated: boolean }>("claude_history_read", {
         cwd: this.cwd,
-        id: this.resumeId,
+        id: from,
       });
       this.chat.loadTranscript(t.text, t.truncated);
-      this.chat.sessionId = this.resumeId;
+      if (this.fork) {
+        // A fork keeps the conversation only up to its start, and is a new session.
+        this.chat.cutAfter(this.fork.at);
+        this.chat.sessionId = null;
+      } else this.chat.sessionId = this.resumeId;
     } catch (e) {
       this.error = String(e);
     } finally {
@@ -136,7 +147,8 @@ export class ClaudeUiSession {
       await invoke("claude_open", {
         id: this.id,
         cwd: this.cwd,
-        resume: this.sessionId,
+        resume: this.fork?.id ?? this.sessionId,
+        forkAt: this.fork?.at ?? null,
         model: this.wantModel,
         permissionMode: this.wantMode !== "default" ? this.wantMode : null,
       });
@@ -148,6 +160,7 @@ export class ClaudeUiSession {
       // The exit event can overtake this reply (claude died at once): do not
       // mark a dead process as running.
       if (this.exitedSeq === seq) throw new Error("Claude Code stopped before it was ready.");
+      this.fork = null; // the new session exists now; a restart resumes it by its own id
       this.running = true;
       const init = requestId();
       this.pendingCtl.set(init, (r) => {
@@ -293,7 +306,39 @@ export class ClaudeUiSession {
     this.chat.ingest(line);
     if (line.type === "system" && typeof line.subtype === "string" && line.subtype.startsWith("task_") && !line.owned_by_subagent) this.watchWorkflows();
     if (line.type === "result" || wasBusy !== this.chat.busy) this.emitStatus();
-    if (line.type === "result") this.hooks.status(this.pending.length ? "blocked" : "done");
+    if (line.type === "result") {
+      this.hooks.status(this.pending.length ? "blocked" : "done");
+      void this.refreshTitle();
+    }
+  }
+
+  private titling = false;
+  /** The last summary title shown in the list. */
+  private summary = "";
+
+  /** Show the title Claude Code gives the session, in place of the first prompt.
+   *  The CLI writes it to the transcript a moment after a turn ends, so ask a few
+   *  times until it is there; a later turn may bring a newer one. */
+  private async refreshTitle() {
+    const id = this.sessionId;
+    if (this.titling || !id) return;
+    this.titling = true;
+    try {
+      for (const wait of this.summary ? [3000] : [1500, 4000, 9000, 15000]) {
+        await new Promise((r) => setTimeout(r, wait));
+        if (this.disposed) return;
+        const t = await invoke<string | null>("claude_session_title", { cwd: this.cwd, id }).catch(() => null);
+        if (t) {
+          if (t !== this.summary) {
+            this.summary = t;
+            this.hooks.title(t);
+          }
+          return;
+        }
+      }
+    } finally {
+      this.titling = false;
+    }
   }
 
   private onControl(line: Line) {

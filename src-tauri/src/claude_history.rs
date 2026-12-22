@@ -207,6 +207,30 @@ fn summarize(path: &Path, id: &str, size: u64, modified: u64) -> Option<HistSess
     Some(h)
 }
 
+/// The title Claude Code gave a session (its own summary, or one the user set),
+/// read from the end of the transcript. None until the CLI has written one: it does
+/// that a moment after the first turn, so the caller asks again a little later.
+fn title_of(path: &Path) -> Option<String> {
+    let mut f = File::open(path).ok()?;
+    let size = f.metadata().ok()?.len();
+    let from = size.saturating_sub(TAIL_SCAN);
+    let (mut title, mut custom, mut prompt) = (None, None, None);
+    scan(&read_range(&mut f, from, size - from), &mut title, &mut custom, &mut prompt);
+    if from > 0 && title.is_none() && custom.is_none() {
+        let head = read_range(&mut f, 0, HEAD_SCAN.min(size));
+        fill_from_head(&head, &mut title, &mut custom, &mut prompt);
+    }
+    custom.or(title).map(|t| one_line(&t, 80)).filter(|t| !t.is_empty())
+}
+
+#[tauri::command]
+pub async fn claude_session_title(cwd: String, id: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || title_of(&session_file(&cwd, &id)?))
+        .await
+        .ok()
+        .flatten()
+}
+
 /// Sessions of this folder, newest first.
 #[tauri::command]
 pub async fn claude_history_list(cwd: String) -> Vec<HistSession> {
@@ -671,5 +695,27 @@ mod tests {
         let texts: Vec<_> = st.steps[0].steps.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, ["Step 2", "Step 3", "Step 4"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn title_of_reads_the_newest_title_and_none_before_one_exists() {
+        let d = std::env::temp_dir().join(format!("pd-title-of-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("s.jsonl");
+        std::fs::write(&f, "{\"type\":\"user\",\"message\":{\"content\":\"hi\"}}\n").unwrap();
+        assert_eq!(title_of(&f), None);
+        std::fs::write(
+            &f,
+            "{\"type\":\"ai-title\",\"aiTitle\":\"Go mutex explanation\"}\n{\"type\":\"ai-title\",\"aiTitle\":\"Newer\"}\n",
+        )
+        .unwrap();
+        assert_eq!(title_of(&f).as_deref(), Some("Newer"));
+        // a title the user set beats the summary
+        let mut t = std::fs::read_to_string(&f).unwrap();
+        t.push_str("{\"type\":\"custom-title\",\"customTitle\":\"Mine\"}\n");
+        std::fs::write(&f, t).unwrap();
+        assert_eq!(title_of(&f).as_deref(), Some("Mine"));
+        assert_eq!(title_of(&d.join("missing.jsonl")), None);
+        std::fs::remove_dir_all(&d).ok();
     }
 }
