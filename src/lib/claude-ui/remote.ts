@@ -243,6 +243,8 @@ function simpleMeta(s: ClaudeUiSession): Json {
     models: modelChoices(c.models).map((m) => ({ v: m.value, t: m.title, s: m.sub, e: m.earlier })),
     levels: EFFORT_LEVELS.map((l) => [l.v, l.label]),
     modes: MODE_INFO.map((m) => [m.mode, m.label, m.hint, !!m.danger]),
+    // Slash commands for the phone's "/" list: [name, hint].
+    cmds: c.commands.slice(0, 200).map((x) => [clip(x.name, 80), clip(x.argumentHint || x.description || "", 100)]),
     ultraOk: c.commands.some((x) => x.name === "effort" && !!x.argumentHint?.includes("ultracode")),
     // Agents and commands in the background, for the bar above the composer.
     bg: c.running

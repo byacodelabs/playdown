@@ -38,16 +38,18 @@
   type Item = { label: string; hint?: string; insert: string };
   const menu = $derived.by((): { kind: "slash" | "file"; from: number; items: Item[] } | null => {
     const before = text.slice(0, caret);
-    const slash = /^\/(\S*)$/.exec(before);
+    // A "/" starts a command anywhere: at the start, or after a space or a new line.
+    // Not inside a word or a path ("and/or", "src/lib", "https://").
+    const slash = /(^|\s)\/(\S*)$/.exec(before);
     if (slash) {
-      const q = slash[1].toLowerCase();
+      const q = slash[2].toLowerCase();
       const items = chat.commands
         .map((c) => ({ c, s: q ? fuzzyScore(q, c.name.toLowerCase()) : 0 }))
         .filter((x) => x.s >= 0)
         .sort((a, b) => a.s - b.s)
         .slice(0, 50)
         .map(({ c }) => ({ label: `/${c.name}`, hint: c.argumentHint || c.description, insert: `/${c.name} ` }));
-      return { kind: "slash", from: 0, items };
+      return { kind: "slash", from: before.length - slash[2].length - 1, items };
     }
     const at = /(^|\s)@([^\s@]*)$/.exec(before);
     if (at) {
@@ -74,8 +76,11 @@
 
   function choose(it: Item) {
     if (!menu) return;
-    text = text.slice(0, menu.from) + it.insert + text.slice(caret);
-    const at = menu.from + it.insert.length;
+    // Mid-text the space after the word is already there: don't add a second one.
+    const after = text.slice(caret);
+    const ins = /^\s/.test(after) ? it.insert.trimEnd() : it.insert;
+    text = text.slice(0, menu.from) + ins + after;
+    const at = menu.from + ins.length + (ins === it.insert ? 0 : 1);
     queueMicrotask(() => {
       ta.focus();
       ta.setSelectionRange(at, at);
