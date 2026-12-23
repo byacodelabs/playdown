@@ -169,6 +169,9 @@ fn no_window(cmd: &mut Command) {
     cmd.creation_flags(0x0800_0000);
 }
 
+/// Added to the system prompt of every chat session.
+const PATH_HINT: &str = "When you mention a file or folder on this computer, always write its full absolute path, for example /Users/name/project/src/app.ts, never a path relative to the working directory, so the chat can open it. If the file is in a git worktree, give the worktree path.";
+
 /// The stream-json arguments, the same ones the Agent SDK passes.
 fn claude_args(resume: Option<&str>, fork_at: Option<&str>, model: Option<&str>, mode: Option<&str>) -> Vec<String> {
     let mut a: Vec<String> = [
@@ -184,6 +187,11 @@ fn claude_args(resume: Option<&str>, fork_at: Option<&str>, model: Option<&str>,
         // session still starts in whatever mode was asked for (never bypass by
         // default). Without it the CLI refuses to switch to bypass later.
         "--allow-dangerously-skip-permissions",
+        // The chat turns a path in a reply into a link that opens the file, which only works
+        // for a full path (a relative one is looked up in the session folder). No quotes or
+        // brackets in the text: on Windows it goes through cmd.
+        "--append-system-prompt",
+        PATH_HINT,
     ]
     .iter()
     .map(|s| s.to_string())
@@ -481,6 +489,15 @@ mod tests {
             assert!(a.iter().any(|x| x == f), "missing {f}");
         }
         assert!(!a.iter().any(|x| x == "--resume"));
+    }
+
+    #[test]
+    fn paths_are_asked_for_in_full() {
+        let a = claude_args(None, None, None, None);
+        let i = a.iter().position(|x| x == "--append-system-prompt").expect("flag");
+        assert!(a[i + 1].contains("full absolute path"));
+        // It goes through cmd on Windows: nothing in it may be special there.
+        assert!(!a[i + 1].contains(['"', '%', '&', '^', '<', '>', '|', '(', ')']));
     }
 
     #[test]

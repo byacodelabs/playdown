@@ -238,6 +238,32 @@ fn is_dir(path: String) -> bool {
 struct PathInfo {
     path: String,
     dir: bool,
+    /// A file the editor can show: small, and text (no NUL byte, valid UTF-8).
+    text: bool,
+}
+
+/// Biggest file the chat opens in the editor by itself.
+const MAX_OPEN_TEXT: u64 = 2 << 20;
+
+/// Is `path` a text file of a size the editor handles? Looks at its first 8 KB only.
+fn is_text_file(path: &Path, len: u64) -> bool {
+    use std::io::Read;
+    if len > MAX_OPEN_TEXT {
+        return false;
+    }
+    let mut buf = [0u8; 8192];
+    let Ok(n) = fs::File::open(path).and_then(|mut f| f.read(&mut buf)) else {
+        return false;
+    };
+    let head = &buf[..n];
+    if head.contains(&0) {
+        return false;
+    }
+    match std::str::from_utf8(head) {
+        Ok(_) => true,
+        // A character cut off by the 8 KB limit is fine; a bad byte is not.
+        Err(e) => e.error_len().is_none() && n == buf.len(),
+    }
 }
 
 fn resolve_path(raw: &str, base: Option<&str>) -> Option<PathInfo> {
@@ -255,7 +281,8 @@ fn resolve_path(raw: &str, base: Option<&str>) -> Option<PathInfo> {
         PathBuf::from(base.filter(|b| !b.trim().is_empty())?).join(raw)
     };
     let meta = fs::metadata(&full).ok()?;
-    Some(PathInfo { path: full.to_string_lossy().into_owned(), dir: meta.is_dir() })
+    let text = meta.is_file() && is_text_file(&full, meta.len());
+    Some(PathInfo { path: full.to_string_lossy().into_owned(), dir: meta.is_dir(), text })
 }
 
 #[tauri::command]
@@ -978,6 +1005,29 @@ mod tree_tests {
         let names: Vec<_> = t.nodes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["a", "b", "c"]);
         assert!(t.nodes.iter().all(|n| n.children.as_ref().is_some_and(|c| c.is_empty())));
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn text_files_are_told_from_binary_ones() {
+        let d = std::env::temp_dir().join(format!("pd-text-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let w = |n: &str, b: &[u8]| {
+            fs::write(d.join(n), b).unwrap();
+            resolve_path(n, Some(&d.to_string_lossy())).unwrap()
+        };
+        assert!(w("a.md", "halo \u{2713} dunia".as_bytes()).text);
+        assert!(w("empty.txt", b"").text);
+        assert!(!w("bin.dat", &[0x50, 0x4b, 0x03, 0x04, 0x00, 0x01]).text);
+        assert!(!w("bad.txt", &[b'a', 0xff, 0xfe, b'b']).text);
+        // a multi-byte character cut by the 8 KB peek is still text
+        let mut big = vec![b'a'; 8191];
+        big.extend("\u{e9}".as_bytes());
+        assert!(w("cut.txt", &big).text);
+        // too big for the editor
+        assert!(!w("huge.txt", &vec![b'a'; (MAX_OPEN_TEXT + 1) as usize]).text);
+        // a folder is not text
+        assert!(!resolve_path(".", Some(&d.to_string_lossy())).unwrap().text);
         fs::remove_dir_all(&d).ok();
     }
 
