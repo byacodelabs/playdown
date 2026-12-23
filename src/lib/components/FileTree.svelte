@@ -19,6 +19,18 @@
     expanded[path] = !expanded[path];
   }
 
+  // Asked to show a path (explorerReveal.ts): open the folders on the way to it. Folders
+  // opened here mount their own tree, which does the same for the next level.
+  $effect(() => {
+    const t = ui.revealTarget;
+    if (!t) return;
+    for (const n of nodes) {
+      if (!n.is_dir) continue;
+      const base = n.path.replace(/[/\\]+$/, "");
+      if (t === n.path || t.startsWith(base + "/") || t.startsWith(base + "\\")) expanded[n.path] = true;
+    }
+  });
+
   function onContext(e: MouseEvent, node: FileNode) {
     e.preventDefault();
     e.stopPropagation();

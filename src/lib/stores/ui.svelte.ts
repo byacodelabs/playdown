@@ -34,6 +34,9 @@ class UI {
    *  tree order; empty when only selectedPath is selected. selectedPath
    *  stays the anchor a Shift-click extends from. */
   multi = $state<string[]>([]);
+  /** A path the file explorer is asked to show: its folders open up to it. The tree reads
+   *  this; showInExplorer (explorerReveal.ts) sets it and clears it again. */
+  revealTarget = $state<string | null>(null);
   /** File marked via "Select for Compare" (file-compare flow). */
   compareLeft = $state<string | null>(null);
   /** Transient toast (errors, confirmations). */
