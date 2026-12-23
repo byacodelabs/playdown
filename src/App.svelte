@@ -219,10 +219,10 @@
       case "toggleView": groups.toggleViewActive(); break;
       case "toggleSidebar": settings.toggleSidebar(); break;
       case "toggleOutline": settings.toggleOutline(); break;
-      // ⌘\ splits whatever has focus: the terminal when you're in it, else
-      // the editor (same key VSCode uses for both).
+      // ⌘\ splits what you're in: the terminal, or the editor (same key
+      // VSCode uses for both). With no file open only the terminal is there.
       case "splitRight":
-        if (terminalFocused()) terminal.toggleSplit();
+        if (termFull || inTerminal()) terminal.toggleSplit();
         else groups.splitActive("right");
         break;
       case "nextTab": groups.nextTab(); break;
@@ -230,10 +230,10 @@
       // ⌘⌥→ / ⌘⌥← move between split panes when you're in the terminal,
       // between editor groups otherwise.
       case "focusNextGroup":
-        if (!(terminalFocused() && terminal.focusPane(1))) groups.focusAdjacentGroup(1);
+        if (!((termFull || inTerminal()) && terminal.focusPane(1))) groups.focusAdjacentGroup(1);
         break;
       case "focusPrevGroup":
-        if (!(terminalFocused() && terminal.focusPane(0))) groups.focusAdjacentGroup(-1);
+        if (!((termFull || inTerminal()) && terminal.focusPane(0))) groups.focusAdjacentGroup(-1);
         break;
       case "switchTerminalPane":
         if (!settings.terminalOpen) settings.setTerminalOpen(true);
@@ -297,17 +297,46 @@
     return !!(document.activeElement as HTMLElement | null)?.closest(".terminal-panel");
   }
 
+  // Is the terminal panel the part you're in? Clicking a chat's messages (or,
+  // in WebKit, any button) focuses nothing, and the command palette takes the
+  // focus away, so without a focused element the last place used counts.
+  function notePlace(e: Event) {
+    groups.usedLast = !(e.target as HTMLElement).closest(".terminal-panel");
+  }
+  function inTerminal(): boolean {
+    if (document.activeElement?.closest(".app")) return terminalFocused();
+    return (termFull || !groups.usedLast) && settings.terminalOpen && terminal.sessions.length > 0;
+  }
+
   // Typing in a Claude chat-UI session (its composer is a plain textarea).
   function typingInClaudeUi(): boolean {
     return !!(document.activeElement as HTMLElement | null)?.closest(".cu-view textarea, .cu-view input");
   }
 
+  /** Is there selected text to copy, in the page or in a text field? */
+  function textSelected(): boolean {
+    const el = document.activeElement;
+    if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) return el.selectionStart !== el.selectionEnd;
+    return !!window.getSelection()?.toString();
+  }
+
   function handleKeydown(e: KeyboardEvent) {
     if (quickOpen || searchOpen || paletteOpen || settingsOpen || skillsOpen || prsOpen || servers.pickerOpen || claudeUi.pickerOpen) return;
 
+    // Ctrl+C in a Claude chat works as in a terminal (stop, clear, exit). Where
+    // Ctrl+C is also the copy key, selected text is copied instead.
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "c" && !ui.prompt && inTerminal()) {
+      const chat = terminal.activeId ? claudeUi.get(terminal.activeId) : undefined;
+      if (chat?.ctrlC && (IS_MAC || !textSelected())) {
+        e.preventDefault();
+        if (!e.repeat) chat.ctrlC();
+        return;
+      }
+    }
+
     // Copy the selected sidebar path with ⌘C/Ctrl+C — unless the user is
     // copying selected text or typing in a form field (then let it pass).
-    if ((e.metaKey || e.ctrlKey) && (e.key === "c" || e.key === "C") && ui.selectedPath) {
+    if ((e.metaKey || e.ctrlKey) && (e.key === "c" || e.key === "C") && ui.selectedPath && (groups.usedLast || !settings.terminalOpen)) {
       const ae = document.activeElement as HTMLElement | null;
       const tag = ae?.tagName;
       const hasTextSelection = (window.getSelection()?.toString().length ?? 0) > 0;
@@ -445,7 +474,8 @@
     {/if}
   </div>
 
-  <div class="app">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="app" onpointerdowncapture={notePlace} onfocusincapture={notePlace}>
     {#if settings.sidebarSide === "left"}
       <Sidebar side="left" />
       {@render mainArea()}

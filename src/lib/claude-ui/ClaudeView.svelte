@@ -11,6 +11,7 @@
   import PermissionCard from "./PermissionCard.svelte";
   import Composer from "./Composer.svelte";
   import AgentsPill from "./AgentsPill.svelte";
+  import CopyButton from "./CopyButton.svelte";
   import "./claude-ui.css";
 
   // A chat-UI Claude session in the terminal stage: same slot, same
@@ -123,6 +124,8 @@
 
   let ro: ResizeObserver | undefined;
   onMount(() => {
+    // A picture opened full size hides the message box: Ctrl+C only closes it.
+    if (session) session.ctrlC = () => (lightbox ? (lightbox = null) : composer?.ctrlC());
     ro = new ResizeObserver(() => {
       if (stick && scroller) scroller.scrollTop = scroller.scrollHeight;
       schedulePin();
@@ -154,6 +157,7 @@
   onDestroy(() => {
     ro?.disconnect();
     if (pinRaf) cancelAnimationFrame(pinRaf);
+    if (session) session.ctrlC = null;
     void claudeUi.dispose(id);
   });
 </script>
@@ -166,6 +170,7 @@
   class:focused={layout !== "" && focused}
   style={layout}
   onpointerdown={() => terminal.setActive(id)}
+  onfocusin={() => terminal.setActive(id)}
   use:chatLinks={{ cwd: () => session?.cwd ?? "", messageItems }}
 >
   {#if lightbox}
@@ -237,7 +242,10 @@
                   {/if}
                   {att.body}
                 </div>
-                {#if t.at}<div class="cu-time" title={fmtFull(t.at)}>{fmtClock(t.at)}</div>{/if}
+                <div class="cu-time">
+                  {#if t.user.text.trim()}<CopyButton text={t.user.text} title="Copy message" />{/if}
+                  {#if t.at}<span title={fmtFull(t.at)}>{fmtClock(t.at)}</span>{/if}
+                </div>
               {/if}
               <Rows rows={t.rows} {session} />
             {/if}

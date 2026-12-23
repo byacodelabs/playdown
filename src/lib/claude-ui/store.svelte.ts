@@ -120,6 +120,17 @@ class ClaudeUiStore {
     terminal.convertToTerminal(id, `${settings.agentCommand || "claude"} --resume ${sid}`, s.cwd);
   }
 
+  /** Exit Claude Code, as in a terminal: its process ends, with whatever it
+   *  still runs, and the row goes on as a plain shell in the same folder. */
+  exit(id: string) {
+    const s = this.sessions.get(id);
+    if (!s) return;
+    const resumable = !!s.sessionId && s.chat.turns.length > 0;
+    void this.dispose(id); // nothing resumes the conversation here, so no need to wait
+    terminal.convertToTerminal(id, undefined, s.cwd);
+    if (resumable) ui.flash("Claude Code closed. To go on with this chat, run claude --resume here.", "ok", 6000);
+  }
+
   /** Move a terminal running Claude Code to the chat UI: end that claude,
    *  then resume the same conversation here, in the same row. Only between
    *  turns (the reverse of handOff). */

@@ -10,7 +10,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Only hits are cached: installing `gh` while Playdown runs must be noticed.
@@ -22,7 +22,7 @@ pub(crate) fn home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn is_runnable(p: &std::path::Path) -> bool {
+pub(crate) fn is_runnable(p: &std::path::Path) -> bool {
     let Ok(meta) = std::fs::metadata(p) else {
         return false;
     };
@@ -67,6 +67,8 @@ pub fn find_tool(name: &str) -> Option<PathBuf> {
     );
     if let Some(h) = home() {
         dirs.push(h.join(".local/bin"));
+        // Older Claude Code installs live here, behind a shell alias.
+        dirs.push(h.join(".claude/local"));
     }
     let hit = dirs
         .into_iter()
@@ -76,24 +78,60 @@ pub fn find_tool(name: &str) -> Option<PathBuf> {
     Some(hit)
 }
 
-/// Read a pipe to the end on its own thread. If a grandchild (a git
-/// background job, say) keeps the pipe open after the child is gone, give up
-/// after a moment instead of hanging; the thread ends when the pipe closes.
-fn collect(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
-    let (tx, rx) = mpsc::channel();
+/// What a pipe delivers, read on a thread of its own. If a grandchild (a git
+/// background job, say) keeps the pipe open after the child is gone, `take`
+/// returns what came so far instead of hanging. The thread ends when the pipe
+/// closes, and keeps nothing once `take` was called.
+struct Collected {
+    buf: Arc<Mutex<Option<Vec<u8>>>>,
+    /// Never sent to: it disconnects at the end of the pipe.
+    end: mpsc::Receiver<()>,
+}
+
+fn collect(mut pipe: impl Read + Send + 'static) -> Collected {
+    let buf = Arc::new(Mutex::new(Some(Vec::new())));
+    let (open, end) = mpsc::channel();
+    let to = buf.clone();
     std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = pipe.read_to_end(&mut buf);
-        let _ = tx.send(buf);
+        let _open: mpsc::Sender<()> = open;
+        let mut chunk = [0u8; 16 * 1024];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Some(b) = to.lock().unwrap().as_mut() {
+                        b.extend_from_slice(&chunk[..n]);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
     });
-    rx
+    Collected { buf, end }
+}
+
+impl Collected {
+    fn take(self, until: Instant) -> Vec<u8> {
+        let _ = self.end.recv_timeout(until.saturating_duration_since(Instant::now()));
+        self.buf.lock().unwrap().take().unwrap_or_default()
+    }
 }
 
 /// Run to completion or to the deadline. Never prompts: stdin is closed and
 /// git/gh are told not to ask. Err = could not start, or timed out (killed
 /// and reaped). A non-zero exit is NOT an error here: check `status`.
 pub fn run(cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
+    no_prompts(cmd);
     run_inner(cmd, timeout, None)
+}
+
+/// Nobody would see a question from git or gh.
+fn no_prompts(cmd: &mut Command) {
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("NO_COLOR", "1");
 }
 
 /// A long job the user starts and can stop (an install, a download), one at
@@ -122,6 +160,36 @@ impl Job {
 
     /// Like `run`, but stoppable. Err("stopped") when `stop` ended it.
     pub fn run(&self, cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
+        no_prompts(cmd);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        self.run_grouped(cmd, timeout)
+    }
+
+    /// `run` for an interactive shell: its environment is left as it is, and
+    /// it gets a session of its own. In the terminal Playdown may have been
+    /// started from, it would stop and wait to be brought to the front.
+    #[cfg(unix)]
+    pub fn run_shell(&self, cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is a plain syscall, safe between fork and exec. The
+        // new session's process group is the child's own, as in `run`.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        self.run_grouped(cmd, timeout)
+    }
+
+    /// `cmd` must start in a process group of its own.
+    fn run_grouped(&self, cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
         if self.running.swap(true, Ordering::AcqRel) {
             return Err("already running".into());
         }
@@ -138,6 +206,13 @@ impl Job {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Release);
         signal_group(self.pgid.load(Ordering::Acquire), false);
+    }
+
+    /// `stop` for a child that ignores a polite request (an interactive shell).
+    #[cfg(unix)]
+    pub fn kill(&self) {
+        self.stop.store(true, Ordering::Release);
+        signal_group(self.pgid.load(Ordering::Acquire), true);
     }
 }
 
@@ -162,19 +237,22 @@ fn signal_group(pgid: i32, hard: bool) {
     let _ = (pgid, hard);
 }
 
-fn run_inner(cmd: &mut Command, timeout: Duration, job: Option<&Job>) -> Result<Output, String> {
+/// Is anything in a process group still running?
+fn group_alive(pgid: i32) -> bool {
+    // SAFETY: signal 0 only probes the group.
     #[cfg(unix)]
-    if job.is_some() {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
+    return pgid > 0 && unsafe { libc::killpg(pgid, 0) == 0 };
+    #[cfg(not(unix))]
+    {
+        let _ = pgid;
+        false
     }
+}
+
+fn run_inner(cmd: &mut Command, timeout: Duration, job: Option<&Job>) -> Result<Output, String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .env("NO_COLOR", "1");
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         // No console window flashing up from a GUI app.
@@ -183,7 +261,7 @@ fn run_inner(cmd: &mut Command, timeout: Duration, job: Option<&Job>) -> Result<
     }
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     if let Some(j) = job {
-        // The group id is the child's pid (process_group(0) above).
+        // The group id is the child's pid (see Job::run and run_shell).
         j.pgid.store(child.id() as i32, Ordering::Release);
     }
     // Ends the child: the whole group for a job (a polite SIGTERM, then
@@ -226,19 +304,34 @@ fn run_inner(cmd: &mut Command, timeout: Duration, job: Option<&Job>) -> Result<
         }
     };
     if let Some(j) = job {
-        // Whatever the child left in its group (a helper it did not wait
-        // for) goes with it.
-        signal_group(j.pgid.load(Ordering::Acquire), true);
+        // What the child left in its group (a helper it did not wait for) goes
+        // with it: it gets a second to finish by itself, one more after a polite
+        // request, and is then ended.
+        let pgid = j.pgid.load(Ordering::Acquire);
+        let wait = |stoppable: bool| {
+            let give_up = Instant::now() + Duration::from_secs(1);
+            while group_alive(pgid)
+                && Instant::now() < give_up
+                && !(stoppable && j.stop.load(Ordering::Acquire))
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            group_alive(pgid)
+        };
+        if wait(true) {
+            signal_group(pgid, false);
+            if wait(false) {
+                signal_group(pgid, true);
+            }
+        }
         // stop() signals the group itself, so the child may be gone before
         // the loop saw the request: that is still a stop, not a result.
         if j.stop.load(Ordering::Acquire) {
             return Err("stopped".to_string());
         }
     }
-    let grab = |rx: Option<mpsc::Receiver<Vec<u8>>>| {
-        rx.and_then(|r| r.recv_timeout(Duration::from_secs(2)).ok())
-            .unwrap_or_default()
-    };
+    let until = Instant::now() + Duration::from_secs(2);
+    let grab = |c: Option<Collected>| c.map(|c| c.take(until)).unwrap_or_default();
     Ok(Output {
         status,
         stdout: grab(out),
@@ -311,6 +404,50 @@ mod tests {
         let alive = unsafe { libc::kill(pid, 0) } == 0;
         assert!(!alive, "grandchild still running");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_helper_left_behind_may_clean_up_before_it_is_ended() {
+        let dir = std::env::temp_dir().join(format!("pd-left-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ready, clean) = (dir.join("ready"), dir.join("clean"));
+        // The child is done as soon as its helper listens.
+        let script = format!(
+            "(trap 'echo x > {c}; exit' TERM; echo x > {r}; while :; do sleep 0.05; done) >/dev/null 2>&1 & while [ ! -f {r} ]; do sleep 0.02; done; echo hi",
+            r = ready.display(),
+            c = clean.display()
+        );
+        let o = Job::new().run(&mut sh(&script), Duration::from_secs(10)).unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "hi");
+        assert!(clean.exists(), "killed without a warning");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_helper_left_behind_may_finish_by_itself() {
+        let dir = std::env::temp_dir().join(format!("pd-finish-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cache");
+        // Like a shell file that refreshes a cache in the background.
+        let script = format!("(sleep 0.3; echo whole) > {} 2>/dev/null &", file.display());
+        Job::new().run(&mut sh(&script), Duration::from_secs(10)).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "whole\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A program in a session of its own is not in the group, and may hold
+    /// the pipe for as long as it likes.
+    #[test]
+    fn what_was_read_counts_even_if_the_pipe_stays_open() {
+        let mut c = Command::new("/usr/bin/perl");
+        if !std::path::Path::new("/usr/bin/perl").exists() {
+            return;
+        }
+        c.arg("-e").arg("$|=1; print 'all of it'; if (!fork) { use POSIX; POSIX::setsid(); sleep 5; }");
+        let start = Instant::now();
+        let o = Job::new().run(&mut c, Duration::from_secs(10)).unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "all of it");
+        assert!(start.elapsed() < Duration::from_millis(4500), "{:?}", start.elapsed());
     }
 
     #[test]

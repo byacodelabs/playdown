@@ -13,6 +13,8 @@ mod proc;
 mod remote;
 mod server_fs;
 mod servers;
+#[cfg(unix)]
+mod shell_env;
 mod skills;
 mod term_claude;
 mod terminal;
@@ -854,6 +856,7 @@ pub fn run() {
             terminal::term_close,
             term_claude::term_claude,
             term_claude::term_claude_take,
+            claude_session::claude_prepare,
             claude_session::claude_open,
             claude_session::claude_send,
             claude_session::claude_close,
@@ -910,6 +913,8 @@ pub fn run() {
                 voice::shutdown();
                 quota::shutdown();
                 app_update::shutdown();
+                #[cfg(unix)]
+                shell_env::shutdown();
                 if let Some(f) = app.try_state::<std::sync::Arc<server_fs::ServerFs>>() {
                     f.shutdown();
                 }

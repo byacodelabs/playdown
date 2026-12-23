@@ -1037,6 +1037,11 @@ kbd {
   background: var(--bg-hover);
   color: var(--text);
 }
+.ghost-btn:disabled {
+  background: none;
+  color: var(--text-faint);
+  opacity: 0.5;
+}
 
 /* Active-group accent on the header */
 .editor-group.active .group-header {
