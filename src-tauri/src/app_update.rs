@@ -22,18 +22,48 @@ static INSTALL: Job = Job::new();
 /// Open the app again once this one has cleaned up (see `relaunch`).
 static RESTART: AtomicBool = AtomicBool::new(false);
 
-/// The newest release of one of our repositories, as "0.3.0".
-pub(crate) fn latest_release(repo: &str) -> Result<String, String> {
-    let mut cmd = Command::new("curl");
-    cmd.args(["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json"])
-        .arg(format!("https://api.github.com/repos/z-alamsyah/{repo}/releases/latest"));
-    let out = run(&mut cmd, Duration::from_secs(20))?;
-    if !out.status.success() {
-        return Err(failure_text(&out));
+/// How the name of this platform's installer ends in a release.
+const FILE: &str = if cfg!(windows) {
+    "_x64-setup.exe"
+} else if cfg!(target_os = "linux") {
+    "_amd64.deb"
+} else if cfg!(target_arch = "aarch64") {
+    "_aarch64.dmg"
+} else {
+    "_x64.dmg"
+};
+
+/// The newest release of one of our repositories that has a file ending in
+/// `file`, as "0.3.0". Not every release is built for every platform, so look
+/// further back when the latest has none (the install scripts do the same).
+pub(crate) fn latest_release(repo: &str, file: &str) -> Result<String, String> {
+    for from in ["/latest", "?per_page=30"] {
+        let mut cmd = Command::new("curl");
+        cmd.args(["-fsSL", "--max-time", "15", "-H", "Accept: application/vnd.github+json"])
+            .arg(format!("https://api.github.com/repos/z-alamsyah/{repo}/releases{from}"));
+        let out = run(&mut cmd, Duration::from_secs(20))?;
+        if !out.status.success() {
+            return Err(failure_text(&out));
+        }
+        let answer = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+        if let Some(version) = newest_with(&answer, file) {
+            return Ok(version);
+        }
     }
-    let release: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
-    let tag = release["tag_name"].as_str().ok_or("GitHub sent no release tag")?;
-    Ok(tag.trim_start_matches('v').to_string())
+    Err("No recent release has a build for this computer.".into())
+}
+
+/// The first release with a file ending in `file`, in GitHub's answer: one
+/// release, or a list with the newest first.
+fn newest_with(answer: &serde_json::Value, file: &str) -> Option<String> {
+    let releases = answer.as_array().map_or(std::slice::from_ref(answer), |list| list.as_slice());
+    let has_file = |r: &&serde_json::Value| {
+        r["assets"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|f| f["name"].as_str().is_some_and(|n| n.ends_with(file))))
+    };
+    let tag = releases.iter().find(has_file)?["tag_name"].as_str()?;
+    Some(tag.trim_start_matches('v').to_string())
 }
 
 /// Is version `a` newer than `b`? Dotted numbers compared as numbers
@@ -88,7 +118,7 @@ pub struct AppUpdate {
 #[tauri::command]
 pub async fn app_update_check() -> Result<AppUpdate, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let latest = latest_release("playdown")?;
+        let latest = latest_release("playdown", FILE)?;
         let newer = is_newer(&latest, env!("CARGO_PKG_VERSION"));
         Ok(AppUpdate { latest, newer, way: way() })
     })
@@ -163,6 +193,23 @@ mod tests {
         assert!(!is_newer("0.3", "0.3.0"));
         assert!(!is_newer("0.2.9", "0.3.0"));
         assert!(!is_newer("0.3.0-rc.1", "0.3.0"));
+    }
+
+    #[test]
+    fn skips_releases_without_a_file_for_this_platform() {
+        let release = |tag: &str, files: &[&str]| {
+            let assets: Vec<_> = files.iter().map(|n| serde_json::json!({ "name": n })).collect();
+            serde_json::json!({ "tag_name": tag, "assets": assets })
+        };
+        let new = release("v0.35.0", &["Playdown_0.35.0_aarch64.dmg", "Playdown_0.35.0_amd64.deb"]);
+        let old = release("v0.34.0", &["Playdown_0.34.0_aarch64.dmg", "Playdown_0.34.0_x64.dmg"]);
+        assert_eq!(newest_with(&new, "_aarch64.dmg").as_deref(), Some("0.35.0"));
+        assert_eq!(newest_with(&new, "_x64.dmg"), None);
+        let list = serde_json::json!([new, old]);
+        assert_eq!(newest_with(&list, "_aarch64.dmg").as_deref(), Some("0.35.0"));
+        assert_eq!(newest_with(&list, "_x64.dmg").as_deref(), Some("0.34.0"));
+        assert_eq!(newest_with(&list, "_x64-setup.exe"), None);
+        assert_eq!(newest_with(&serde_json::json!({ "message": "Not Found" }), ".dmg"), None);
     }
 
     #[cfg(target_os = "macos")]

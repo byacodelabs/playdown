@@ -9,20 +9,27 @@ REPO="z-alamsyah/playdown"
 APP="Playdown"
 OS="$(uname -s)"
 
-# Print the first asset URL from the latest release matching a regex.
+# Print the URL of the newest release file matching a regex. Not every release
+# has files for every platform, so look further back when the latest has none.
 asset_url() {
-  curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
-    | grep -o "https://[^\"]*$1" | grep -m1 .
+  local from url
+  for from in /latest '?per_page=30'; do
+    url=$(curl -fsSL "https://api.github.com/repos/$REPO/releases$from" \
+      | grep -o "https://[^\"]*$1" | sed -n 1p) || true
+    if [ -n "$url" ]; then echo "$url"; return 0; fi
+  done
+  return 1
 }
 
 # ---------------------------------------------------------------- macOS ------
 if [ "$OS" = "Darwin" ]; then
   echo "==> Installing Playdown (macOS)…"
-  # Apple Silicon → aarch64, Intel → x64.
-  case "$(uname -m)" in arm64) ARCH='aarch64' ;; *) ARCH='x64' ;; esac
+  # Apple Silicon → aarch64, Intel → x64. Asked of the chip, because uname says
+  # x86_64 on Apple Silicon too in a shell that runs under Rosetta.
+  if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then ARCH='aarch64'; else ARCH='x64'; fi
+  # Never the other chip's: an Intel Mac can't open the Apple Silicon app.
   DMG_URL=$(asset_url "_${ARCH}\.dmg") \
-    || DMG_URL=$(asset_url '\.dmg') \
-    || { echo "No .dmg in the latest release."; exit 1; }
+    || { echo "No .dmg for this Mac ($ARCH) in the recent releases."; exit 1; }
   TMP="$(mktemp -d)"
   trap 'hdiutil detach "$TMP/mnt" >/dev/null 2>&1 || true; rm -rf "$TMP"' EXIT
   MNT="$TMP/mnt"
@@ -111,6 +118,6 @@ elif [ "$OS" = "Linux" ]; then
 # -------------------------------------------------------------- other --------
 else
   echo "Unsupported OS: $OS."
-  echo "Windows: download the .msi/.exe from https://github.com/$REPO/releases/latest"
+  echo "Windows: download the newest .msi/.exe from https://github.com/$REPO/releases"
   exit 1
 fi

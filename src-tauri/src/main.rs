@@ -48,5 +48,5 @@ fn run_update() {
 #[cfg(windows)]
 fn run_update() {
     println!("Auto-update isn't supported on Windows yet.");
-    println!("Get the latest installer: https://github.com/z-alamsyah/playdown/releases/latest");
+    println!("Get the latest installer: https://github.com/z-alamsyah/playdown/releases");
 }

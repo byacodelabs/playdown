@@ -31,12 +31,12 @@ Playdown puts the two halves of agent-driven work in one light window: the markd
 curl -fsSL https://raw.githubusercontent.com/z-alamsyah/playdown/main/install.sh | bash
 ```
 
-- **macOS:** installs the `.dmg` to `/Applications`, clears the quarantine flag (unsigned), launches it, and adds the `playdown` command.
+- **macOS:** installs the `.dmg` to `/Applications`, clears the quarantine flag (unsigned), launches it, and adds the `playdown` command. Intel Macs: not every release has an Intel build, so you get the newest one that does.
 - **Linux:** installs the `.deb` (Debian/Ubuntu/**WSL**), `.rpm` (Fedora), or falls back to the AppImage in `~/.local/bin`. The `playdown` command works from your shell.
 
 ### macOS — manual (.dmg)
 
-1. Download the latest `.dmg` from [Releases](https://github.com/z-alamsyah/playdown/releases/latest).
+1. Download the latest `_aarch64.dmg` from [Releases](https://github.com/z-alamsyah/playdown/releases/latest). On an Intel Mac, take the newest `_x64.dmg` from [all releases](https://github.com/z-alamsyah/playdown/releases).
 2. Open it, drag **Playdown** → **Applications**.
 3. First launch only: right-click **Playdown** → **Open** (it's unsigned, so Gatekeeper asks once).
 
@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/z-alamsyah/playdown/main/install.sh
 
 ### Windows
 
-Download the `.msi` or `.exe` from [Releases](https://github.com/z-alamsyah/playdown/releases/latest).
+Download the newest `.msi` or `.exe` from [all releases](https://github.com/z-alamsyah/playdown/releases): not every release has a Windows build.
 (The terminal and remote bridge are macOS/Linux for now.)
 
 ### From source
