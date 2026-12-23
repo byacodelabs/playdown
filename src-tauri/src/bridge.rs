@@ -42,6 +42,9 @@ struct UiState {
     turns: Vec<serde_json::Value>,
     /// Turns the frontend left out at the start (only the recent ones are kept).
     offset: u64,
+    /// Slash commands: several KB that hardly ever change, so an update carries
+    /// them only when they did.
+    cmds: serde_json::Value,
 }
 
 /// Replace `turns[from..]` with `tail` (the frontend sends only what changed).
@@ -58,16 +61,30 @@ fn ui_resync(
     let all = all.lock().unwrap();
     watched
         .iter()
-        .filter_map(|id| all.get(id).map(|st| ui_event(id, st, 0, &st.turns)))
+        .filter_map(|id| all.get(id).map(|st| ui_whole(id, st)))
         .collect()
 }
 
-fn ui_event(id: &str, st: &UiState, from: usize, tail: &[serde_json::Value]) -> String {
-    json!({
+fn ui_event(
+    id: &str,
+    st: &UiState,
+    from: usize,
+    tail: &[serde_json::Value],
+    with_cmds: bool,
+) -> String {
+    let mut ev = json!({
         "ev": "ui", "id": id, "meta": st.meta, "pending": st.pending,
         "offset": st.offset, "from": from, "turns": tail,
-    })
-    .to_string()
+    });
+    if with_cmds {
+        ev["cmds"] = st.cmds.clone();
+    }
+    ev.to_string()
+}
+
+/// Everything about a chat, for a device that has nothing of it yet.
+fn ui_whole(id: &str, st: &UiState) -> String {
+    ui_event(id, st, 0, &st.turns, true)
 }
 
 /// Per-session replay state: output ring + tracked DEC private modes.
@@ -256,13 +273,16 @@ pub fn bridge_sync(hub: State<Hub>, sessions: Vec<SessionInfo>) {
 }
 
 /// Frontend pushes what changed in a chat-UI session: the (small) `meta` and
-/// `pending` permission requests, and the turns from index `from` on.
+/// `pending` permission requests, the turns from index `from` on, and the slash
+/// commands when those changed.
+#[allow(clippy::too_many_arguments)] // one per field the frontend sends
 #[tauri::command]
 pub fn bridge_ui_state(
     hub: State<Hub>,
     id: String,
     meta: serde_json::Value,
     pending: serde_json::Value,
+    cmds: Option<serde_json::Value>,
     offset: u64,
     from: usize,
     turns: Vec<serde_json::Value>,
@@ -273,9 +293,13 @@ pub fn bridge_ui_state(
         st.meta = meta;
         st.pending = pending;
         st.offset = offset;
+        let new_cmds = cmds.is_some();
+        if let Some(cmds) = cmds {
+            st.cmds = cmds;
+        }
         let from = from.min(st.turns.len());
         apply_ui_tail(&mut st.turns, from, turns.clone());
-        ui_event(&id, st, from, &turns)
+        ui_event(&id, st, from, &turns, new_cmds)
     };
     let _ = hub.ui_tx.send((id, line));
 }
@@ -761,7 +785,7 @@ async fn serve_client(
                             watching.attach(id);
                             let full = {
                                 let all = hub.ui_state.lock().unwrap();
-                                all.get(id).map(|st| ui_event(id, st, 0, &st.turns))
+                                all.get(id).map(|st| ui_whole(id, st))
                             };
                             if let Some(ev) = full {
                                 write.write_all(format!("{ev}\n").as_bytes()).await?;
@@ -947,8 +971,14 @@ mod tests {
         let st = UiState {
             turns: vec![json!({"k": 1}), json!({"k": 2}), json!({"k": 3})],
             offset: 7,
+            cmds: json!([["review", "Review a pull request"]]),
             ..Default::default()
         };
+        let update = |with_cmds| -> serde_json::Value {
+            serde_json::from_str(&ui_event("a", &st, 2, &st.turns[2..], with_cmds)).unwrap()
+        };
+        assert!(update(false).get("cmds").is_none(), "not with every update");
+        assert_eq!(update(true)["cmds"], st.cmds);
         all.insert("a".to_string(), st);
         all.insert("other".to_string(), UiState::default());
         let all = Mutex::new(all);
@@ -961,6 +991,7 @@ mod tests {
         assert_eq!(v["from"], 0, "must replace everything, not patch");
         assert_eq!(v["turns"].as_array().unwrap().len(), 3);
         assert_eq!(v["offset"], 7);
+        assert_eq!(v["cmds"][0][0], "review", "a device that joins late needs them");
     }
 
     #[cfg(unix)]

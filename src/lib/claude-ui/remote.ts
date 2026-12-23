@@ -243,8 +243,6 @@ function simpleMeta(s: ClaudeUiSession): Json {
     models: modelChoices(c.models).map((m) => ({ v: m.value, t: m.title, s: m.sub, e: m.earlier })),
     levels: EFFORT_LEVELS.map((l) => [l.v, l.label]),
     modes: MODE_INFO.map((m) => [m.mode, m.label, m.hint, !!m.danger]),
-    // Slash commands for the phone's "/" list: [name, hint].
-    cmds: c.commands.slice(0, 200).map((x) => [clip(x.name, 80), clip(x.argumentHint || x.description || "", 100)]),
     ultraOk: c.commands.some((x) => x.name === "effort" && !!x.argumentHint?.includes("ultracode")),
     // Agents and commands in the background, for the bar above the composer.
     bg: c.running
@@ -268,9 +266,15 @@ function simpleMeta(s: ClaudeUiSession): Json {
   };
 }
 
+type Commands = ClaudeUiSession["chat"]["commands"];
+
+/** Slash commands for the phone's "/" list: [name, hint]. */
+const simpleCommands = (list: Commands) =>
+  list.slice(0, 200).map((x) => [clip(x.name, 80), clip(x.argumentHint || x.description || "", 100)]);
+
 class UiRemote {
   private watching = new Set<string>();
-  private cache = new Map<string, { offset: number; turns: string[]; meta: string; pending: string; quiet: number }>();
+  private cache = new Map<string, { offset: number; turns: string[]; meta: string; pending: string; cmds: Commands; quiet: number }>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private tickN = 0;
 
@@ -323,15 +327,18 @@ class UiRemote {
     const pendO = s.pending.map((p) => simplePending(p, s.cwd));
     const meta = JSON.stringify(metaO);
     const pending = JSON.stringify(pendO);
+    const cmds = s.chat.commands;
     const c = this.cache.get(id);
     let from = 0;
     if (c && c.offset === offset) while (from < turns.length && from < c.turns.length && turns[from] === c.turns[from]) from++;
-    if (c && from === turns.length && from === c.turns.length && meta === c.meta && pending === c.pending) {
+    if (c && from === turns.length && from === c.turns.length && meta === c.meta && pending === c.pending && cmds === c.cmds) {
       c.quiet++;
       return;
     }
-    this.cache.set(id, { offset, turns, meta, pending, quiet: 0 });
-    void invoke("bridge_ui_state", { id, meta: metaO, pending: pendO, offset, from, turns: objs.slice(from) }).catch(() => {});
+    this.cache.set(id, { offset, turns, meta, pending, cmds, quiet: 0 });
+    // The command list is several KB and hardly ever changes: not with every update.
+    const newCmds = c?.cmds === cmds ? null : simpleCommands(cmds);
+    void invoke("bridge_ui_state", { id, meta: metaO, pending: pendO, cmds: newCmds, offset, from, turns: objs.slice(from) }).catch(() => {});
   }
 }
 

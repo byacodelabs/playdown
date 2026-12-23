@@ -13,6 +13,8 @@
   let images = $state<{ mediaType: string; data: string; name: string }[]>([]);
   let ta: HTMLTextAreaElement;
   let sel = $state(0);
+  /** The row was chosen with the arrow keys. */
+  let moved = $state(false);
   let caret = $state(0);
 
   export function focus() {
@@ -36,7 +38,7 @@
 
   // ---- "/" commands and "@" files ------------------------------------------
   type Item = { label: string; hint?: string; insert: string };
-  const menu = $derived.by((): { kind: "slash" | "file"; from: number; items: Item[] } | null => {
+  const menu = $derived.by((): { kind: "slash" | "file"; from: number; items: Item[]; mid?: boolean } | null => {
     const before = text.slice(0, caret);
     // A "/" starts a command anywhere: at the start, or after a space or a new line.
     // Not inside a word or a path ("and/or", "src/lib", "https://").
@@ -49,7 +51,8 @@
         .sort((a, b) => a.s - b.s)
         .slice(0, 50)
         .map(({ c }) => ({ label: `/${c.name}`, hint: c.argumentHint || c.description, insert: `/${c.name} ` }));
-      return { kind: "slash", from: before.length - slash[2].length - 1, items };
+      const from = before.length - slash[2].length - 1;
+      return { kind: "slash", from, items, mid: !!before.slice(0, from).trim() };
     }
     const at = /(^|\s)@([^\s@]*)$/.exec(before);
     if (at) {
@@ -64,6 +67,10 @@
     }
     return null;
   });
+  /** Enter picks the highlighted row. Not at once for a "/" further on in the message:
+   *  that is as often a path ("save it in /tmp"), so there Enter sends until a row is
+   *  chosen with the arrows. Tab and a click always pick. */
+  const picks = $derived(!!menu && (!menu.mid || moved));
 
   $effect(() => {
     if (menu && sel >= menu.items.length) sel = 0;
@@ -76,11 +83,12 @@
 
   function choose(it: Item) {
     if (!menu) return;
-    // Mid-text the space after the word is already there: don't add a second one.
-    const after = text.slice(caret);
-    const ins = /^\s/.test(after) ? it.insert.trimEnd() : it.insert;
-    text = text.slice(0, menu.from) + ins + after;
-    const at = menu.from + ins.length + (ins === it.insert ? 0 : 1);
+    // The whole word goes, also when the cursor is inside it. A space that already
+    // follows is used, not doubled.
+    const rest = text.slice(caret).replace(/^\S*/, "");
+    text = text.slice(0, menu.from) + (rest.startsWith(" ") ? it.insert.trimEnd() : it.insert) + rest;
+    const at = menu.from + it.insert.length;
+    moved = false;
     queueMicrotask(() => {
       ta.focus();
       ta.setSelectionRange(at, at);
@@ -111,12 +119,15 @@
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         const n = menu.items.length;
-        sel = (sel + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+        const down = e.key === "ArrowDown";
+        if (picks) sel = (sel + (down ? 1 : n - 1)) % n;
+        else sel = down ? 0 : n - 1; // nothing was highlighted yet
+        moved = true;
         return;
       }
-      if ((e.key === "Enter" || e.key === "Tab") && !e.isComposing) {
+      if ((e.key === "Tab" || (e.key === "Enter" && picks)) && !e.isComposing) {
         e.preventDefault();
-        choose(menu.items[sel]);
+        choose(menu.items[picks ? sel : 0]);
         return;
       }
     }
@@ -173,10 +184,10 @@
   {#if modeOpen}<ModeMenu {session} onclose={() => { modeOpen = false; ta?.focus(); }} />{/if}
   {#if modelOpen}<ModelMenu {session} onclose={() => { modelOpen = false; ta?.focus(); }} />{/if}
   {#if menu && menu.items.length}
-    <ul class="cu-menu" role="listbox">
+    <ul class="cu-menu" class:loose={!picks} role="listbox">
       {#each menu.items as it, n (it.label)}
         <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <li class:sel={n === sel} role="option" aria-selected={n === sel} onmousedown={(e) => { e.preventDefault(); choose(it); }} onmouseenter={() => (sel = n)}>
+        <li class:sel={picks && n === sel} role="option" aria-selected={picks && n === sel} onmousedown={(e) => { e.preventDefault(); choose(it); }} onmouseenter={() => (sel = n)}>
           <span class="cu-menu-label">{it.label}</span>
           {#if it.hint}<span class="cu-menu-hint">{it.hint}</span>{/if}
         </li>
@@ -201,8 +212,8 @@
     placeholder={busy ? "Claude is working… (Esc to stop)" : "Ask Claude… ( / commands, @ files, Shift+Enter new line)"}
     spellcheck="false"
     onkeydown={onKey}
-    oninput={() => { caret = ta.selectionStart; grow(); }}
-    onclick={() => (caret = ta.selectionStart)}
+    oninput={() => { caret = ta.selectionStart; moved = false; grow(); }}
+    onclick={() => { caret = ta.selectionStart; moved = false; }}
     onkeyup={(e) => { if (e.key.startsWith("Arrow") && !menu) caret = ta.selectionStart; }}
     onpaste={onPaste}
   ></textarea>

@@ -702,7 +702,8 @@
   white-space: nowrap;
   overflow: hidden;
 }
-.cu-menu li.sel {
+.cu-menu li.sel,
+.cu-menu.loose li:hover {
   background: var(--accent-soft);
 }
 .cu-menu-label {
