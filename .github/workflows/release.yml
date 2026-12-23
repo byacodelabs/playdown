@@ -24,8 +24,7 @@ env:
   VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'dry-run' }}
 
 jobs:
-  # Intel Macs and Windows are not part of a release: extra.yml builds them on
-  # request.
+  # Intel Macs are not part of a release: extra.yml builds them on request.
   build:
     strategy:
       fail-fast: false
@@ -37,6 +36,9 @@ jobs:
           - runner: ubuntu-22.04
             target: ""
             name: linux-x64
+          - runner: windows-latest
+            target: ""
+            name: windows-x64
     uses: ./.github/workflows/bundle.yml
     with:
       runner: ${{ matrix.runner }}
@@ -151,6 +153,7 @@ jobs:
           names=$(gh api "repos/$REPO/releases/$id/assets?per_page=100" --jq '.[].name')
           missing=0
           for want in '_aarch64\.dmg$' '_aarch64\.app\.tar\.gz$' \
+                      '_x64-setup\.exe$' '_x64_en-US\.msi$' \
                       '_amd64\.deb$' '\.x86_64\.rpm$' '_amd64\.AppImage$' \
                       'linux-x64\.tar\.gz$' 'linux-arm64\.tar\.gz$' \
                       'linux-x64\.tar\.gz\.sha256$' 'linux-arm64\.tar\.gz\.sha256$'; do

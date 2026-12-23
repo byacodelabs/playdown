@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/z-alamsyah/playdown/main/install.sh
 
 ### Windows
 
-Download the newest `.msi` or `.exe` from [all releases](https://github.com/z-alamsyah/playdown/releases): not every release has a Windows build.
+Download the `.msi` or `.exe` from [Releases](https://github.com/z-alamsyah/playdown/releases/latest).
 (The terminal and remote bridge are macOS/Linux for now.)
 
 ### From source

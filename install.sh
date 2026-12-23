@@ -118,6 +118,6 @@ elif [ "$OS" = "Linux" ]; then
 # -------------------------------------------------------------- other --------
 else
   echo "Unsupported OS: $OS."
-  echo "Windows: download the newest .msi/.exe from https://github.com/$REPO/releases"
+  echo "Windows: download the .msi/.exe from https://github.com/$REPO/releases/latest"
   exit 1
 fi

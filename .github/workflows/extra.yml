@@ -1,17 +1,12 @@
 name: Extra build
 
-# Platforms that are not part of every release, built when someone needs one:
-# Actions > Extra build > Run workflow. With a tag, that version is built and
-# its files are added to the release of that tag; without one, the chosen
-# branch is built and the files stay a workflow artifact.
+# The Intel Mac app, which is not part of every release, built when someone
+# needs it: Actions > Extra build > Run workflow. With a tag, that version is
+# built and its files are added to the release of that tag; without one, the
+# chosen branch is built and the files stay a workflow artifact.
 on:
   workflow_dispatch:
     inputs:
-      platform:
-        description: Platform
-        type: choice
-        options: [macos-intel, windows]
-        required: true
       tag:
         description: Release to add it to, like v0.35.0 (empty = only build)
         type: string
@@ -22,7 +17,6 @@ permissions:
 
 jobs:
   macos-intel:
-    if: inputs.platform == 'macos-intel'
     uses: ./.github/workflows/bundle.yml
     with:
       runner: macos-latest # Apple's tools build for either chip
@@ -30,19 +24,11 @@ jobs:
       name: macos-x64
       ref: ${{ inputs.tag }}
 
-  windows:
-    if: inputs.platform == 'windows'
-    uses: ./.github/workflows/bundle.yml
-    with:
-      runner: windows-latest
-      name: windows-x64
-      ref: ${{ inputs.tag }}
-
   # The only job that can write; it runs nothing but the GitHub CLI. A file
   # that is already in the release is never replaced: the upload fails.
   attach:
-    needs: [macos-intel, windows]
-    if: ${{ !failure() && !cancelled() && inputs.tag != '' }}
+    needs: macos-intel
+    if: inputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
