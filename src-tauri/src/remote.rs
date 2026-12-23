@@ -147,13 +147,22 @@ pub struct CompanionUpdate {
     newer: bool,
 }
 
+/// How the name of this computer's companion file ends in a release.
+#[cfg(unix)]
+const FILE: &str = match (cfg!(target_os = "macos"), cfg!(target_arch = "aarch64")) {
+    (true, true) => "-darwin-arm64.tar.gz",
+    (true, false) => "-darwin-x64.tar.gz",
+    (false, true) => "-linux-arm64.tar.gz",
+    (false, false) => "-linux-x64.tar.gz",
+};
+
 /// Compare the running companion's version (from its ready line) with the
 /// newest release. Asked only when the user clicks "Check for update".
 #[cfg(unix)]
 #[tauri::command]
 pub async fn remote_companion_check_update(current: Option<String>) -> Result<CompanionUpdate, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let latest = crate::app_update::latest_release("playdown-remote")?;
+        let latest = crate::app_update::latest_release("playdown-remote", FILE)?;
         let newer = current.as_deref().is_none_or(|c| crate::app_update::is_newer(&latest, c));
         Ok(CompanionUpdate { latest, newer })
     })

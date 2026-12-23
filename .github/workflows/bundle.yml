@@ -1,0 +1,102 @@
+name: Build the app
+
+# One platform's bundles, kept as the workflow artifact app-<name>. Called by
+# release.yml (every release) and extra.yml (platforms built on request).
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      target: # Rust target; empty = the runner's own
+        type: string
+        default: ""
+      name:
+        type: string
+        required: true
+      ref: # what to build; empty = the commit the workflow runs on
+        type: string
+        default: ""
+
+# Third-party code runs here (see release.yml): read-only is enough.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install Linux dependencies
+        if: startsWith(inputs.runner, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      # Pinned on master, not on the action's `stable` branch: that branch is
+      # regenerated (force-pushed) on every upstream change.
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: ${{ inputs.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "./src-tauri -> target"
+          # Both macOS builds run this job on the same OS: keep their caches
+          # apart.
+          key: ${{ inputs.name }}
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the app
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+        run: pnpm tauri build ${TARGET:+--target "$TARGET"}
+
+      # Under the names the bundler gives them (install.sh and the site pick
+      # assets by those names), plus the macOS .app as a tarball named as
+      # tauri-action named it before: Playdown_<arch>.app.tar.gz.
+      - name: Collect the bundles
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          bundle="src-tauri/target/${TARGET:+$TARGET/}release/bundle"
+          mkdir -p out
+          find "$bundle" -maxdepth 2 -type f ! -name 'rw.*' \( -name '*.dmg' -o -name '*.deb' \
+            -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.msi' -o -name '*-setup.exe' \) \
+            -exec cp {} out/ \;
+          if [ -d "$bundle/macos/Playdown.app" ]; then
+            case "$TARGET" in aarch64-*) arch=aarch64 ;; *) arch=x64 ;; esac
+            tar -C "$bundle/macos" -czf "out/Playdown_${arch}.app.tar.gz" Playdown.app
+          fi
+          ls -l out
+          [ -n "$(ls out)" ] || { echo "no bundles under $bundle"; exit 1; }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-${{ inputs.name }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 7

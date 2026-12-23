@@ -517,7 +517,7 @@
       updating = false;
     }
   }
-  const RELEASES = "https://github.com/z-alamsyah/playdown/releases/latest";
+  const RELEASES = "https://github.com/z-alamsyah/playdown/releases/tag/v";
   $effect(() => {
     if (tab === "general") void appUpdate.loadVersion();
   });
@@ -673,7 +673,7 @@
             {copied === "update" ? "Copied" : "Copy command"}
           </button>
         {:else if appUpdate.found}
-          <button class="btn-primary" onclick={() => void openUrl(RELEASES)}>Open the download page</button>
+          <button class="btn-primary" onclick={() => void openUrl(RELEASES + appUpdate.found?.latest)}>Open the download page</button>
         {:else}
           <button class="btn-secondary" class:busy={appUpdate.checking} disabled={appUpdate.checking} onclick={() => void appUpdate.check()}>
             {appUpdate.checking ? "Checking…" : "Check for update"}
