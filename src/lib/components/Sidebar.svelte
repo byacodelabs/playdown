@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { device } from "../device";
   import type { Side } from "../types";
   import { workspace } from "../stores/workspace.svelte";
   import { settings } from "../stores/settings.svelte";
@@ -16,7 +17,7 @@
   import { drag } from "../stores/drag.svelte";
   import { shortHost } from "../stores/servers.svelte";
   import { splitRemote } from "../tauri/fs";
-  import { SIDE_VIEWS, type SideView } from "../stores/settings.svelte";
+  import { SIDE_VIEWS, hiddenSideViews, type SideView } from "../stores/settings.svelte";
   import ServerPanel from "./ServerPanel.svelte";
   import MetersPanel from "./MetersPanel.svelte";
   import Outline from "./Outline.svelte";
@@ -104,7 +105,7 @@
     <button class="panel-resize {side}" aria-label="Resize sidebar" onpointerdown={startResize}></button>
   {/if}
   <nav class="side-rail" aria-label="Sidebar views">
-    {#each SIDE_VIEWS as v (v)}
+    {#each SIDE_VIEWS.filter((x) => !hiddenSideViews.list.includes(x)) as v (v)}
       <button
         class="rail-btn"
         class:on={shown(v)}
@@ -153,18 +154,23 @@
                     <path d="M8 16H3v5" />
                   </svg>
                 </button>
+                {#if !device.remote}
                 <button class="icon-btn" title="Close folder" onclick={() => closeFolder()} aria-label="Close folder">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
                     <path d="m9.5 10.5 5 5" /><path d="m14.5 10.5-5 5" />
                   </svg>
                 </button>
+                {/if}
               {/if}
+              <!-- A device switches projects from its own screens, not here. -->
+              {#if !device.remote}
               <button class="icon-btn" title="Open folder (⌘O)" onclick={() => workspace.openFolder()} aria-label="Open folder">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2" />
                 </svg>
               </button>
+              {/if}
               </div>
             {/if}
           </header>

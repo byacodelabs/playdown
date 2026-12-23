@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Playdown Mobile spike</title>
+<style>
+  body { margin:0; background:#0d1117; color:#e6edf3; font:15px system-ui, sans-serif; padding:calc(env(safe-area-inset-top) + 12px) 14px 14px; }
+  h1 { font-size:17px; margin:0 0 10px; } .row { display:flex; gap:8px; margin:6px 0; flex-wrap:wrap; }
+  input { flex:1; min-width:180px; background:#161b22; color:inherit; border:1px solid #30363d; border-radius:8px; padding:10px; font:14px ui-monospace, monospace; }
+  button { background:#58a6ff; color:#0d1117; border:0; border-radius:8px; padding:10px 16px; font-weight:700; }
+  pre { background:#010409; border:1px solid #30363d; border-radius:8px; padding:10px; white-space:pre-wrap; word-break:break-all; max-height:60vh; overflow:auto; font:12px/1.5 ui-monospace, monospace; }
+  .ok { color:#3fb950; } .bad { color:#f85149; }
+</style></head><body>
+<h1>Playdown Mobile — spike 1: WebSocket from Rust</h1>
+<div class="row"><input id="addr" placeholder="host:port"><input id="tok" placeholder="token"></div>
+<div class="row"><button id="go">Connect</button><button id="ping">Ping</button><button id="ctl">Control: WebView WebSocket</button><span id="st">idle</span></div>
+<pre id="log"></pre>
+<script src="spike-config.js"></script>
+<script>
+  const $ = (i) => document.getElementById(i);
+  const cfg = window.SPIKE || {};
+  $('addr').value = cfg.addr || ''; $('tok').value = cfg.token || '';
+  const log = (m, c) => { const d = document.createElement('div'); if (c) d.className = c; d.textContent = new Date().toISOString().slice(11,19) + ' ' + m; $('log').appendChild(d); $('log').scrollTop = 1e9; };
+  // plugin-websocket is not on window.__TAURI__, so call its IPC directly:
+  // connect streams messages into a Channel, send takes {type, data}.
+  const { invoke, Channel } = window.__TAURI__.core;
+  let wsId = null;
+  const send = (text) => invoke('plugin:websocket|send', { id: wsId, message: { type: 'Text', data: text } });
+  async function connect() {
+    const url = `ws://${$('addr').value}/ws?token=${$('tok').value}`;
+    $('st').textContent = 'connecting'; log('connect ' + url.replace(/token=.*/, 'token=…'));
+    try {
+      const ch = new Channel();
+      ch.onmessage = (m) => {
+        if (m.type === 'Text') log('rx ' + String(m.data).slice(0, 300));
+        else log('rx ' + m.type + ' ' + JSON.stringify(m.data), m.type === 'Close' ? 'bad' : '');
+        if (m.type === 'Close') $('st').textContent = 'closed';
+      };
+      wsId = await invoke('plugin:websocket|connect', { url, onMessage: ch });
+      $('st').textContent = 'open'; log('OPEN via Rust (tokio-tungstenite), not the WebView', 'ok');
+      await send(JSON.stringify({ op: 'sessions' }));
+      await send(JSON.stringify({ op: 'ping' })); log('tx sessions + ping');
+    } catch (e) { $('st').textContent = 'error'; log('FAILED: ' + e, 'bad'); }
+  }
+  $('go').onclick = connect;
+  $('ping').onclick = () => wsId !== null && send(JSON.stringify({ op: 'ping' })).then(() => log('tx ping'));
+  $('ctl').onclick = () => {
+    log('control: new WebSocket() inside the WebView…');
+    try {
+      const w = new WebSocket(`ws://${$('addr').value}/ws?token=${$('tok').value}`);
+      w.onopen = () => log('control: WebView WS OPEN', 'ok');
+      w.onerror = () => log('control: WebView WS ERROR (blocked or unreachable)', 'bad');
+      w.onclose = (e) => log('control: WebView WS closed code=' + e.code, 'bad');
+    } catch (e) { log('control: threw ' + e, 'bad'); }
+  };
+  if (cfg.addr && cfg.token) connect();
+</script></body></html>

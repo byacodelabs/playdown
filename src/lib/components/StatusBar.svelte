@@ -83,7 +83,8 @@
   let { onOpenSettings }: { onOpenSettings: () => void } = $props();
 
   const tab = $derived(groups.activeTab);
-  const relPath = $derived(tab ? workspace.relativeOf(tab.path) : "");
+  // A diff tab's path is an internal "diff://a\u001fb" key: show its name.
+  const relPath = $derived(!tab ? "" : /^(diff|gitdiff):\/\//.test(tab.path) ? tab.name : workspace.relativeOf(tab.path));
 
   const stats = $derived.by(() => {
     const c = tab ? groups.docContent(tab.path) : "";

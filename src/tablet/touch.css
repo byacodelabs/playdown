@@ -1,0 +1,17 @@
+/* Touch screens: a long-press opens the app's own context menu (the WebView
+   fires `contextmenu`). It must not also select the label under the finger or
+   pop the system's text menu. Editors, terminals and messages stay selectable. */
+@media (pointer: coarse) {
+  button,
+  [role="button"],
+  [role="tab"],
+  .filetree,
+  .tabbar,
+  .term-tab,
+  nav,
+  header {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+}

@@ -56,6 +56,10 @@ export function themeForTime(now = new Date()): Theme {
 export const SIDE_VIEWS = ["files", "servers", "meters", "outline"] as const;
 export type SideView = (typeof SIDE_VIEWS)[number];
 
+/** Views a host (the tablet app) does not offer: "servers" connects the
+ *  computer to other machines, which makes no sense from a device. */
+export const hiddenSideViews: { list: SideView[] } = { list: [] };
+
 class Settings {
   theme = $state<Theme>("dark");
   /** Follow the clock instead of a fixed choice (see themeForTime). */

@@ -1,0 +1,7 @@
+node_modules
+www/spike-config.js
+src-tauri/target
+src-tauri/gen/android/.gradle
+src-tauri/gen/android/build
+src-tauri/gen/android/app/build
+src-tauri/gen/android/local.properties

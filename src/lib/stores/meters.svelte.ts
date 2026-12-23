@@ -500,7 +500,7 @@ class Meters {
     // A slow disk must not stack calls on top of each other.
     if (this.agentBusy) return;
     const cwds = agentFolders();
-    const ids = terminal.sessions.filter((s) => !s.server).map((s) => s.id);
+    const ids = [...terminal.sessions.filter((s) => !s.server).map((s) => s.id), ...extraTerminalIds()];
     this.agentBusy = true;
     try {
       const [agents, termMeters] = await Promise.all([
@@ -527,6 +527,16 @@ class Meters {
     }
   }
 }
+
+/** Terminals that live on another computer (the tablet app mirrors them): the
+ *  desktop has none, so this is empty there. */
+let extraTerminalIds: () => string[] = () => [];
+export function setExtraTerminalIds(fn: () => string[]) {
+  extraTerminalIds = fn;
+}
+
+/** Hosts that cannot sign in to agent accounts (the tablet app) hide that block. */
+export const meterOptions = { accounts: true };
 
 export const meters = new Meters();
 

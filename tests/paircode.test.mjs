@@ -1,0 +1,14 @@
+import assert from "node:assert/strict";
+import { parsePairLink, parseAddrs, pairErrorText } from "../src/tablet/paircode.ts";
+const l = parsePairLink("playdown://pair?c=K7Q2-9XMF&a=100.88.14.7%3A7423&a=192.168.1.20%3A7423&n=Aditya%27s%20Mac");
+assert.deepEqual(l, { code: "K7Q2-9XMF", addrs: ["100.88.14.7:7423", "192.168.1.20:7423"], name: "Aditya's Mac" });
+assert.equal(parsePairLink("https://example.com/pair?c=K7Q2-9XMF&a=1.2.3.4:1"), null);
+assert.equal(parsePairLink("playdown://pair?c=BAD&a=1.2.3.4:1"), null);
+assert.equal(parsePairLink("playdown://pair?c=K7Q2-9XMF"), null, "no address");
+assert.equal(parsePairLink("garbage"), null);
+assert.equal(parsePairLink("playdown://pair?c=k7q29xmf&a=10.0.0.2%3A7423")?.code, "k7q29xmf".toUpperCase());
+assert.deepEqual(parseAddrs("100.88.14.7, 192.168.1.20:7500 ;mac.tail1.ts.net"), ["100.88.14.7:7423", "192.168.1.20:7500", "mac.tail1.ts.net:7423"]);
+assert.match(pairErrorText("unreachable:10.0.0.2:7423,100.1.1.1:7423"), /tried 10\.0\.0\.2:7423, 100\.1\.1\.1:7423/);
+assert.match(pairErrorText("invalid_or_expired"), /New code/);
+assert.match(pairErrorText("weird"), /weird/);
+console.log("paircode ok");
