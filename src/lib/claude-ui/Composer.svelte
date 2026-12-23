@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import type { ClaudeUiSession } from "./session.svelte";
+  import { claudeUi } from "./store.svelte";
   import { PERMISSION_MODES, modeLabel } from "./protocol";
   import { fmtTokens, prettyModel, sentTexts } from "./tools";
   import { fuzzyScore } from "../fuzzy";
@@ -42,6 +44,21 @@
   /** The box shows an earlier message as it was sent. Editing it makes it a new draft. */
   const recalling = $derived(!!recall && text === recall.list[recall.at]);
 
+  /** Texts you did not send and that left the box: cleared with Ctrl+C, or a draft
+   *  whose place an edited message took. Up finds them where they came, before
+   *  the `at`th message sent. */
+  let kept: { text: string; at: number }[] = [];
+  function keep(t: string) {
+    const sent = sentTexts(chat.turns);
+    if (!t.trim() || sent.includes(t.trim())) return;
+    kept = [...kept.filter((k) => k.text !== t), { text: t, at: sent.length }];
+  }
+  function earlier(): string[] {
+    const sent = sentTexts(chat.turns);
+    const before = (i: number) => kept.filter((k) => k.at === i).map((k) => k.text);
+    return [...sent.flatMap((t, i) => [...before(i), t]), ...before(sent.length)];
+  }
+
   /** Is the cursor on the first (or last) line on screen, wrapped lines included?
    *  Only there do the arrows leave the text. */
   function onEdgeLine(first: boolean): boolean {
@@ -71,9 +88,8 @@
     if (ta.selectionStart !== ta.selectionEnd || (!up && !recalling) || !onEdgeLine(up)) return false;
     let from = recall;
     if (!from || !recalling) {
-      const list = sentTexts(chat.turns);
-      // An edited message takes the draft's place: the draft joins the list.
-      if (from?.draft.trim()) list.push(from.draft);
+      if (from) keep(from.draft); // the edited message is the draft now
+      const list = earlier();
       from = { list, at: list.length, draft: text };
     }
     const at = from.at + (up ? -1 : 1);
@@ -103,7 +119,9 @@
     const slash = /(^|\s)\/(\S*)$/.exec(before);
     if (slash) {
       const q = slash[2].toLowerCase();
-      const items = chat.commands
+      // The CLI lists no /exit here: it belongs to its terminal screen.
+      const all = chat.commands.length ? [...chat.commands, { name: "exit", description: "Exit Claude Code" }] : [];
+      const items = all
         .map((c) => ({ c, s: q ? fuzzyScore(q, c.name.toLowerCase()) : 0 }))
         .filter((x) => x.s >= 0)
         .sort((a, b) => a.s - b.s)
@@ -157,7 +175,10 @@
 
   // ---- sending -------------------------------------------------------------
   function send() {
+    if (/^\s*\/(exit|quit)\s*$/.test(text)) return claudeUi.exit(session.id);
     if (busy || (!text.trim() && !images.length)) return;
+    if (recall) keep(recall.draft);
+    kept = kept.filter((k) => k.text.trim() !== text.trim());
     void session.send(text, images.map(({ mediaType, data }) => ({ mediaType, data })));
     text = "";
     images = [];
@@ -165,6 +186,39 @@
     recall = null;
     queueMicrotask(grow);
   }
+
+  /** Ctrl+C on an empty box asks for a second one, which exits. */
+  let exitArmed = $state(false);
+  let exitTimer: ReturnType<typeof setTimeout> | undefined;
+  function armExit(on: boolean) {
+    clearTimeout(exitTimer);
+    exitArmed = on;
+    if (on) exitTimer = setTimeout(() => (exitArmed = false), 2000);
+  }
+
+  /** Ctrl+C, as in Claude Code's terminal: stop the turn, else clear the box (Up
+   *  brings the text back), else exit when pressed again. A turn that does not
+   *  stop, or has not started yet, does not keep you from exiting. */
+  export function ctrlC() {
+    if (chat.busy && session.running && !chat.stopRequested) {
+      void session.interrupt();
+    } else if (text || images.length) {
+      if (recall) keep(recall.draft);
+      keep(text);
+      recall = null;
+      text = "";
+      images = [];
+      caret = 0;
+      queueMicrotask(grow);
+    } else if (exitArmed) {
+      armExit(false);
+      claudeUi.exit(session.id);
+    } else {
+      armExit(true);
+    }
+  }
+  onDestroy(() => clearTimeout(exitTimer));
+  const exitHint = $derived(`Press Ctrl+C again to exit Claude Code${chat.running.length ? " and stop what runs in the background" : ""}`);
 
   let modeOpen = $state(false);
   /** Shift+Tab: next mode. From Bypass (not in the cycle) it goes back to Manual. */
@@ -271,10 +325,10 @@
     bind:this={ta}
     bind:value={text}
     rows="1"
-    placeholder={busy ? "Claude is working… (Esc to stop)" : "Ask Claude… ( / commands, @ files, ↑ earlier messages, Shift+Enter new line)"}
+    placeholder={exitArmed ? exitHint : busy ? "Claude is working… (Esc to stop)" : "Ask Claude… ( / commands, @ files, ↑ earlier messages, Shift+Enter new line)"}
     spellcheck="false"
     onkeydown={onKey}
-    oninput={() => { caret = ta.selectionStart; moved = false; grow(); }}
+    oninput={() => { caret = ta.selectionStart; moved = false; armExit(false); grow(); }}
     onclick={() => { caret = ta.selectionStart; moved = false; }}
     onkeyup={(e) => { if (e.key.startsWith("Arrow") && !menu) caret = ta.selectionStart; }}
     onpaste={onPaste}

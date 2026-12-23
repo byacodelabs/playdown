@@ -60,13 +60,19 @@ export class ClaudeUiSession {
 
   /** Text to put in the composer when the view opens (a forked message). */
   draft = $state("");
+  /** What Ctrl+C does (set by the chat's view, called by App.svelte's shortcuts). */
+  ctrlC: (() => void) | null = null;
   /** A session forked from another: where it starts (nothing before `at` is kept out). */
   private fork: { id: string; at: string } | null;
 
   constructor(id: string, cwd: string, hooks: SessionHooks, resumeId?: string, fork?: { id: string; at: string }) {
     this.id = id;
     this.cwd = cwd;
-    this.hooks = hooks;
+    // Once closed, the row is gone or a terminal: nothing here is about it anymore.
+    this.hooks = {
+      status: (st) => void (this.disposed || hooks.status(st)),
+      title: (t) => void (this.disposed || hooks.title(t)),
+    };
     this.resumeId = resumeId ?? null;
     this.fork = fork ?? null;
   }
@@ -165,8 +171,8 @@ export class ClaudeUiSession {
         await listen<string>(`claude://${this.id}`, (e) => this.onLine(e.payload)),
         await listen<{ code: number | null; stderr: string }>(`claude-exit://${this.id}`, (e) => this.onExit(e.payload)),
       );
-      // What a terminal's shell sets up (PATH, tokens), read once: an app opened from
-      // the Dock does not have it. Without it claude_open still tries.
+      // What a terminal's shell sets up (PATH, tokens): an app opened from the Dock
+      // does not have it. Without it claude_open still tries.
       await invoke("claude_prepare").catch(() => {});
       if (this.disposed) return;
       await invoke("claude_open", {
@@ -220,6 +226,7 @@ export class ClaudeUiSession {
     this.emitStatus();
     try {
       await this.start();
+      if (this.disposed) return; // closed while it was starting
       await this.write(userLine(t, images));
     } catch (e) {
       this.chat.ended(`Could not send: ${e}`);

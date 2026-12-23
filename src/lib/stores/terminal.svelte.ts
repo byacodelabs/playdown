@@ -220,8 +220,9 @@ class TerminalStore {
   }
 
   /** Turn a chat-UI row into a terminal running `command` (the same Claude
-   *  conversation resumed), keeping its place and name in the list. */
-  convertToTerminal(id: string, command: string, cwd?: string) {
+   *  conversation resumed), keeping its place and name in the list. Without a
+   *  command it is a plain shell, which the chat's title no longer describes. */
+  convertToTerminal(id: string, command: string | undefined, cwd?: string) {
     const s = this.sessions.find((x) => x.id === id);
     if (!s || !s.kind) return;
     s.kind = undefined;
@@ -229,6 +230,7 @@ class TerminalStore {
     if (cwd) s.cwd = cwd;
     s.label = this.shellName;
     s.initialCommand = command;
+    if (!command) s.title = undefined;
     s.status = "idle";
     this.setActive(id);
     this.requestFocus();

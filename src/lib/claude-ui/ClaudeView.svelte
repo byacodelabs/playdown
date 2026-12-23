@@ -124,6 +124,8 @@
 
   let ro: ResizeObserver | undefined;
   onMount(() => {
+    // A picture opened full size hides the message box: Ctrl+C only closes it.
+    if (session) session.ctrlC = () => (lightbox ? (lightbox = null) : composer?.ctrlC());
     ro = new ResizeObserver(() => {
       if (stick && scroller) scroller.scrollTop = scroller.scrollHeight;
       schedulePin();
@@ -155,6 +157,7 @@
   onDestroy(() => {
     ro?.disconnect();
     if (pinRaf) cancelAnimationFrame(pinRaf);
+    if (session) session.ctrlC = null;
     void claudeUi.dispose(id);
   });
 </script>
@@ -167,6 +170,7 @@
   class:focused={layout !== "" && focused}
   style={layout}
   onpointerdown={() => terminal.setActive(id)}
+  onfocusin={() => terminal.setActive(id)}
   use:chatLinks={{ cwd: () => session?.cwd ?? "", messageItems }}
 >
   {#if lightbox}
