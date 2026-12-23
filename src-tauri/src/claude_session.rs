@@ -225,37 +225,20 @@ fn is_plain_word(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '[' | ']'))
 }
 
-/// Build the command. On unix it runs through the user's login shell, the way
-/// Playdown's terminals start, so `claude` resolves on the same PATH and sees
-/// the same environment as when typed in a terminal (a GUI app inherits only
-/// launchd's minimal PATH). The arguments travel as positional parameters,
-/// never inside the script string.
+/// Get ready for `claude_open`: learn the environment a terminal has. Its own
+/// command because that takes as long as the user's shell takes to start, and
+/// `claude_open` runs on the main thread.
+#[tauri::command]
+pub async fn claude_prepare() {
+    #[cfg(unix)]
+    let _ = tauri::async_runtime::spawn_blocking(|| crate::shell_env::load("claude")).await;
+}
+
+/// Build the command. The arguments travel as separate values, never inside a
+/// script string.
 fn build_command(args: &[String]) -> Command {
     #[cfg(unix)]
-    {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        let name = std::path::Path::new(&shell)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-        // POSIX-style shells understand `exec "$0" "$@"`; for others (fish,
-        // nu) fall back to finding the binary directly.
-        if matches!(name, "zsh" | "bash" | "sh" | "dash" | "ksh") {
-            let mut cmd = Command::new(&shell);
-            cmd.arg("-l")
-                .arg("-c")
-                .arg(r#"exec claude "$@""#)
-                .arg("claude")
-                .args(args);
-            return cmd;
-        }
-        let bin = crate::proc::find_tool("claude")
-            .map(|p| p.into_os_string())
-            .unwrap_or_else(|| "claude".into());
-        let mut cmd = Command::new(bin);
-        cmd.args(args);
-        cmd
-    }
+    return unix_command(args, crate::shell_env::vars());
     #[cfg(windows)]
     {
         // npm installs a claude.cmd shim, which only cmd can start.
@@ -264,6 +247,42 @@ fn build_command(args: &[String]) -> Command {
         no_window(&mut cmd);
         cmd
     }
+}
+
+/// `claude` with the environment it would have in a terminal (`env`, see
+/// shell_env.rs), so it is found on the same PATH, and its MCP servers and
+/// hooks find their programs and tokens. A GUI app inherits only launchd's
+/// minimal one. Without `env`, or with no `claude` to be found, it runs through
+/// the user's login shell, which then says so.
+#[cfg(unix)]
+fn unix_command(args: &[String], env: Option<crate::shell_env::Vars>) -> Command {
+    if let Some(vars) = env {
+        if let Some(bin) = crate::shell_env::find(&vars, "claude") {
+            let mut cmd = Command::new(bin);
+            cmd.envs(vars.iter().map(|(k, v)| (k, v))).args(args);
+            return cmd;
+        }
+    }
+    // The usual install places, for when the login shell does not know it either.
+    let bin = crate::proc::find_tool("claude")
+        .map(|p| p.into_os_string())
+        .unwrap_or_else(|| "claude".into());
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    // Other shells do not understand this line: start it directly.
+    if crate::shell_env::is_posix(shell.as_ref()) {
+        let mut cmd = Command::new(&shell);
+        cmd.arg("-l")
+            .arg("-c")
+            // Only a path will do: exec cannot run an alias or a function.
+            .arg(r#"c=$1; shift; p=$(command -v claude 2>/dev/null); case $p in /*) c=$p;; esac; exec "$c" "$@""#)
+            .arg("claude")
+            .arg(bin)
+            .args(args);
+        return cmd;
+    }
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
+    cmd
 }
 
 /// Start a session. Output arrives as `claude://{id}` events, one JSON line
@@ -288,6 +307,9 @@ pub fn claude_open(
     let args = claude_args(resume.as_deref(), fork_at.as_deref(), model.as_deref(), permission_mode.as_deref());
     let mut cmd = build_command(&args);
     cmd.current_dir(&cwd);
+    // As a shell would have it; hooks and MCP settings may use it.
+    #[cfg(unix)]
+    cmd.env("PWD", &cwd);
     let emit: Emit = Arc::new(move |event, payload| {
         let _ = app.emit(event, payload);
     });
@@ -488,6 +510,29 @@ mod tests {
         // not a uuid, or nothing to resume: no fork flags
         assert!(!claude_args(Some(id), Some("x; ls"), None, None).iter().any(|x| x == "--fork-session"));
         assert!(!claude_args(None, Some(at), None, None).iter().any(|x| x == "--resume-session-at"));
+    }
+
+    /// The command gets a `claude` that prints what it was given.
+    #[cfg(unix)]
+    #[test]
+    fn runs_the_claude_a_terminal_would_with_its_environment() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("pd-claude-env-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let bin = d.join("claude");
+        std::fs::write(&bin, "#!/bin/sh\necho \"$PD_TOKEN|$1|$2\"\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let vars = |path: &std::path::Path| -> crate::shell_env::Vars {
+            Arc::new(vec![("PATH".into(), path.into()), ("PD_TOKEN".into(), "a b".into())])
+        };
+        let args = ["-p".to_string(), "x $HOME `y`".to_string()];
+        let out = unix_command(&args, Some(vars(&d))).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "a b|-p|x $HOME `y`\n");
+        // Not on that PATH: through the login shell, as without an answer.
+        for env in [None, Some(vars(&d.join("nowhere")))] {
+            assert_ne!(unix_command(&args, env).get_program(), bin.as_os_str());
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

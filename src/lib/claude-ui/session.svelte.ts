@@ -165,6 +165,10 @@ export class ClaudeUiSession {
         await listen<string>(`claude://${this.id}`, (e) => this.onLine(e.payload)),
         await listen<{ code: number | null; stderr: string }>(`claude-exit://${this.id}`, (e) => this.onExit(e.payload)),
       );
+      // What a terminal's shell sets up (PATH, tokens), read once: an app opened from
+      // the Dock does not have it. Without it claude_open still tries.
+      await invoke("claude_prepare").catch(() => {});
+      if (this.disposed) return;
       await invoke("claude_open", {
         id: this.id,
         cwd: this.cwd,
@@ -401,6 +405,12 @@ export class ClaudeUiSession {
     this.dropListeners();
     if (this.disposed) return;
     const bad = p.code !== 0 && p.code !== null;
+    // The shell's own words, in zsh and in bash or sh.
+    if (p.code === 127 && /not found: claude|claude: (command )?not found/.test(p.stderr)) {
+      this.chat.ended("Claude Code was not found. Check that `claude` starts in a terminal, then send your message again (↑ brings it back).");
+      this.emitStatus();
+      return;
+    }
     const tail = p.stderr.trim().split("\n").filter((l) => !l.includes("connectors are disabled")).slice(-6).join("\n");
     this.chat.ended(bad || (this.chat.busy && tail) ? `Claude Code stopped${p.code != null ? ` (exit ${p.code})` : ""}.${tail ? `\n${tail}` : ""}` : undefined);
     this.emitStatus();
