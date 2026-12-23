@@ -57,6 +57,10 @@ class GroupsStore {
   groups = $state<EditorGroup[]>([]);
   layout = $state<LayoutNode | null>(null);
   activeGroupId = $state("");
+  /** Was the editor used last, and not the terminal? App.svelte sets this from
+   *  clicks and focus. Here it also follows what those cannot see: a click in an
+   *  HTML preview, and a file opened from a palette or a drop. */
+  usedLast = true;
 
   // Imperative registries (non-reactive) for outline navigation.
   private editors = new Map<string, EditorView>();
@@ -222,11 +226,13 @@ class GroupsStore {
   }
 
   setActiveGroup(id: string) {
+    this.usedLast = true;
     if (this.group(id)) this.activeGroupId = id;
   }
 
   // ---- opening files -------------------------------------------------------
   async openFile(path: string, name?: string, groupId?: string) {
+    this.usedLast = true;
     this.ensureInitial();
     const g = groupId ? this.group(groupId) : this.activeGroup;
     if (!g) return;
@@ -298,6 +304,7 @@ class GroupsStore {
   /** A tab whose path isn't a real file — no document buffer behind it.
    *  Such tabs are dropped on session restore (readFile fails → skipped). */
   private openVirtual(vpath: string, name: string) {
+    this.usedLast = true;
     this.ensureInitial();
     const g = this.activeGroup;
     if (!g) return;
@@ -391,6 +398,7 @@ class GroupsStore {
     if (this.groups.length < 2) return;
     const idx = this.groups.findIndex((g) => g.id === this.activeGroupId);
     const next = (idx + dir + this.groups.length) % this.groups.length;
+    this.usedLast = true;
     this.activeGroupId = this.groups[next].id;
   }
 
@@ -700,22 +708,20 @@ class GroupsStore {
   /**
    * Split the active group: the new pane shows the active file, and the
    * original pane switches to a different open tab (if any) so both files
-   * stay visible.
+   * stay visible. Without a file there is nothing to show twice: an empty
+   * pane could not be closed again, and took its share of the next file.
    */
   splitActive(edge: DropEdge = "right") {
-    this.ensureInitial();
     const g = this.activeGroup;
-    if (!g) return;
-    const t = this.groupActiveTab(g);
+    const t = g && this.groupActiveTab(g);
+    if (!t) return;
     const ng = this.newGroup(g.viewMode);
-    if (t) {
-      ng.tabs.push({ path: t.path, name: t.name });
-      ng.activeIndex = 0;
-      // Keep a different file visible in the original group.
-      if (g.tabs.length > 1) {
-        const other = g.activeIndex > 0 ? g.activeIndex - 1 : 1;
-        g.activeIndex = Math.min(other, g.tabs.length - 1);
-      }
+    ng.tabs.push({ path: t.path, name: t.name });
+    ng.activeIndex = 0;
+    // Keep a different file visible in the original group.
+    if (g.tabs.length > 1) {
+      const other = g.activeIndex > 0 ? g.activeIndex - 1 : 1;
+      g.activeIndex = Math.min(other, g.tabs.length - 1);
     }
     this.groups.push(ng);
     this.insertSplit(g.id, ng.id, edge);

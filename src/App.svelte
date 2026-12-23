@@ -219,10 +219,10 @@
       case "toggleView": groups.toggleViewActive(); break;
       case "toggleSidebar": settings.toggleSidebar(); break;
       case "toggleOutline": settings.toggleOutline(); break;
-      // ⌘\ splits whatever has focus: the terminal when you're in it, else
-      // the editor (same key VSCode uses for both).
+      // ⌘\ splits what you're in: the terminal, or the editor (same key
+      // VSCode uses for both). With no file open only the terminal is there.
       case "splitRight":
-        if (terminalFocused()) terminal.toggleSplit();
+        if (termFull || inTerminal()) terminal.toggleSplit();
         else groups.splitActive("right");
         break;
       case "nextTab": groups.nextTab(); break;
@@ -230,10 +230,10 @@
       // ⌘⌥→ / ⌘⌥← move between split panes when you're in the terminal,
       // between editor groups otherwise.
       case "focusNextGroup":
-        if (!(terminalFocused() && terminal.focusPane(1))) groups.focusAdjacentGroup(1);
+        if (!((termFull || inTerminal()) && terminal.focusPane(1))) groups.focusAdjacentGroup(1);
         break;
       case "focusPrevGroup":
-        if (!(terminalFocused() && terminal.focusPane(0))) groups.focusAdjacentGroup(-1);
+        if (!((termFull || inTerminal()) && terminal.focusPane(0))) groups.focusAdjacentGroup(-1);
         break;
       case "switchTerminalPane":
         if (!settings.terminalOpen) settings.setTerminalOpen(true);
@@ -295,6 +295,17 @@
   // True when keyboard focus is inside the terminal panel (its xterm textarea).
   function terminalFocused(): boolean {
     return !!(document.activeElement as HTMLElement | null)?.closest(".terminal-panel");
+  }
+
+  // Is the terminal panel the part you're in? Clicking a chat's messages (or,
+  // in WebKit, any button) focuses nothing, and the command palette takes the
+  // focus away, so without a focused element the last place used counts.
+  function notePlace(e: Event) {
+    groups.usedLast = !(e.target as HTMLElement).closest(".terminal-panel");
+  }
+  function inTerminal(): boolean {
+    if (document.activeElement?.closest(".app")) return terminalFocused();
+    return !groups.usedLast && settings.terminalOpen && terminal.sessions.length > 0;
   }
 
   // Typing in a Claude chat-UI session (its composer is a plain textarea).
@@ -445,7 +456,8 @@
     {/if}
   </div>
 
-  <div class="app">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="app" onpointerdowncapture={notePlace} onfocusincapture={notePlace}>
     {#if settings.sidebarSide === "left"}
       <Sidebar side="left" />
       {@render mainArea()}
