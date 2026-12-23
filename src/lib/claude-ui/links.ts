@@ -9,8 +9,9 @@ import { groups } from "../stores/groups.svelte";
 import { isImage } from "../fileKind";
 import { inWorkspace, showInExplorer } from "../explorerReveal";
 
-/** What a click in the chat landed on: a web link or a path on this computer. */
-type PathTarget = { kind: "path"; raw: string };
+/** What a click in the chat landed on: a web link or a path on this computer, with the
+ *  line it points at (from 1) if it names one. */
+type PathTarget = { kind: "path"; raw: string; line?: number };
 export type LinkTarget = { kind: "url"; url: string } | PathTarget;
 
 const URL_RE = /^https?:\/\/[^\s<>"]+$/i;
@@ -41,11 +42,12 @@ export function asTarget(text: string, spaces = false, strict = false): LinkTarg
     }
   }
   // "src/a.ts:12:3" and "a.md#L5" point at a place inside the file.
-  t = t.replace(/(?::\d+){1,2}$/, "").replace(/#L\d+(?:-L?\d+)?$/, "");
+  const at = /(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/.exec(t);
+  if (at) t = t.slice(0, at.index);
   if (!looksLikePath(t, spaces)) return null;
   // Loose prose ("and/or", "read/write") must not count as a path: a word needs a clear shape.
   if (strict && !/^(~|\.{0,2}[\\/]|[A-Za-z]:)/.test(t) && !/\.[A-Za-z0-9]{1,8}$/.test(t) && !/[\\/]$/.test(t)) return null;
-  return { kind: "path", raw: t };
+  return { kind: "path", raw: t, line: Number(at?.[1] ?? at?.[2]) || undefined };
 }
 
 const STOP = /[\s"'`<>()[\]{}|,;=]/;
@@ -145,10 +147,10 @@ async function canShow(info: PathInfo): Promise<boolean> {
   return isImage(info.path) || (await invoke<boolean>("is_text_file", { path: info.path }).catch(() => false));
 }
 
-/** Plain click on a path: show it in the file explorer, and open it in the editor when
- *  Playdown can show it. A file it cannot show, or a folder, is only highlighted in the
- *  explorer. */
-async function openPath({ raw }: PathTarget, cwd: string) {
+/** Plain click on a path: show it in the file explorer, and open it in the editor, at its
+ *  line, when Playdown can show it. A file it cannot show, or a folder, is only highlighted
+ *  in the explorer. */
+async function openPath({ raw, line }: PathTarget, cwd: string) {
   const info = await resolve(raw, cwd);
   if (!info) {
     if (strong(raw)) ui.flash(`Not found on this computer: ${raw}`, "error", 2500);
@@ -156,7 +158,7 @@ async function openPath({ raw }: PathTarget, cwd: string) {
   }
   const canOpen = await canShow(info);
   if (canOpen) {
-    await groups.openFile(info.path).catch((err) => ui.flash(`Couldn't open ${info.path}: ${err}`));
+    await groups.openFileAt(info.path, line).catch((err) => ui.flash(`Couldn't open ${info.path}: ${err}`));
   }
   const shown = await showInExplorer(info.path, info.dir);
   if (!shown && !canOpen) {

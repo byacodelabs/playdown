@@ -7,6 +7,7 @@ import type {
   Direction,
   DropEdge,
 } from "../types";
+import { tick } from "svelte";
 import { EditorView } from "@codemirror/view";
 import { openSearchPanel, gotoLine } from "@codemirror/search";
 import { readFileStamped, adoptStamp, forgetStamps, writeFile, SaveConflict } from "../tauri/fs";
@@ -251,6 +252,18 @@ class GroupsStore {
     if (hasPreview(path)) g.viewMode = "preview";
   }
 
+  /** Open a file and show `line` (from 1). The keyboard stays where it is: who clicked a
+   *  path in a chat goes on typing there, not in the file. */
+  async openFileAt(path: string, line?: number) {
+    await this.openFile(path);
+    if (!line) return;
+    await tick(); // the pane of the file shown before is gone after this
+    for (let i = 0; i < 30 && this.activeTab?.path === path; i++) {
+      if (this.scrollToLine(line - 1, false)) return;
+      await new Promise((r) => requestAnimationFrame(r));
+    }
+  }
+
   /** Parse the active JSON doc, transform, and write it back. On parse
    *  errors, surface the message (and jump to the position when the engine
    *  reports one — V8 does, JavaScriptCore often doesn't). */
@@ -469,24 +482,26 @@ class GroupsStore {
 
   /** Scroll the active group's view to a source line (annotation jump).
    *  In preview, falls back to the nearest preceding block if the exact
-   *  line's block no longer exists (file changed since annotating). */
-  scrollToLine(line: number) {
+   *  line's block no longer exists (file changed since annotating).
+   *  False when there is nothing to scroll (yet). */
+  scrollToLine(line: number, focus = true): boolean {
     const g = this.activeGroup;
-    if (!g) return;
-    if (g.viewMode === "edit") {
-      const view = this.editors.get(g.id);
-      if (!view) return;
+    if (!g) return false;
+    // Ask for the editor, not for the view mode: a file without a preview shows
+    // in the editor in either mode.
+    const view = this.editors.get(g.id);
+    if (view) {
       const lineNo = Math.max(1, Math.min(line + 1, view.state.doc.lines));
       const l = view.state.doc.line(lineNo);
       view.dispatch({
         selection: { anchor: l.from },
         effects: EditorView.scrollIntoView(l.from, { y: "start" }),
       });
-      view.focus();
-      return;
+      if (focus) view.focus();
+      return true;
     }
     const el = this.previews.get(g.id);
-    if (!el) return;
+    if (!el) return false;
     let found = el.querySelector<HTMLElement>(`[data-line="${line}"]`);
     if (!found) {
       let bestLine = -1;
@@ -498,7 +513,7 @@ class GroupsStore {
         }
       }
     }
-    if (!found) return;
+    if (!found) return false;
     const target = found;
     const scroller = target.closest<HTMLElement>(".preview");
     if (scroller) {
@@ -513,6 +528,7 @@ class GroupsStore {
     }
     target.classList.add("ann-flash");
     setTimeout(() => target.classList.remove("ann-flash"), 1200);
+    return true;
   }
 
   // ---- view mode -----------------------------------------------------------
