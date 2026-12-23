@@ -12,6 +12,8 @@
   import { invoke } from "@tauri-apps/api/core";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { ui } from "../stores/ui.svelte";
+  import PairDevice from "./PairDevice.svelte";
+  import PairedDevices from "./PairedDevices.svelte";
   import { meters, type Provider, type QuotaAuth } from "../stores/meters.svelte";
   import { terminal } from "../stores/terminal.svelte";
   import { appUpdate } from "../stores/appUpdate.svelte";
@@ -155,11 +157,12 @@
   const INSTALL_CMD =
     "curl -fsSL https://raw.githubusercontent.com/z-alamsyah/playdown-remote/main/install.sh | sh";
 
-  type Tab = "general" | "terminal" | "remote" | "shortcuts";
+  type Tab = "general" | "terminal" | "remote" | "devices" | "shortcuts";
   const TABS: { id: Tab; label: string }[] = [
     { id: "general", label: "General" },
     { id: "terminal", label: "Terminal & agents" },
     { id: "remote", label: "Remote" },
+    { id: "devices", label: "Devices" },
     { id: "shortcuts", label: "Shortcuts" },
   ];
   // Opened at a tab from elsewhere (Meters' "Connect in Settings")?
@@ -418,6 +421,8 @@
     return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
   }
 
+  let pairOpen = $state(false);
+
   let qrTab = $state(0);
   // The address list can shrink while open (Wi-Fi drops): don't point past it.
   $effect(() => {
@@ -558,6 +563,10 @@
 </script>
 
 <svelte:window onkeydown={capturing ? onCaptureKey : undefined} />
+
+{#if pairOpen}
+  <PairDevice onClose={() => (pairOpen = false)} />
+{/if}
 
 <div class="modal-backdrop" role="presentation" onclick={onClose}></div>
 <div class="modal settings-modal" role="dialog" aria-modal="true">
@@ -1147,6 +1156,12 @@
           />
         </div>
       {/if}
+      {#if settings.remoteAccess && settings.companion}
+        <p class="muted small">
+          Phones and tablets with the Playdown app are paired in
+          <button class="link-btn" onclick={() => (tab = "devices")}>Devices</button>.
+        </p>
+      {/if}
       {#if settings.remoteAccess}
         <div class="section-head">
           <h3>Connected</h3>
@@ -1181,6 +1196,46 @@
       {/if}
       {#if settings.remoteAccess && settings.bridgeSocket}
         <p class="muted small">Bridge socket: <code>{settings.bridgeSocket}</code> — protocol in <code>BRIDGE_PROTOCOL.md</code></p>
+      {/if}
+    </section>
+    {/if}
+
+    {#if tab === "devices"}
+    <section>
+      <div class="section-head">
+        <h3>Phones &amp; tablets</h3>
+        {#if settings.remoteAccess && settings.companion}
+          <button class="btn-primary" onclick={() => (pairOpen = true)}>Pair a phone or tablet…</button>
+        {/if}
+      </div>
+      <p class="muted small">
+        For the Playdown app (Android). Each device is paired once and then opens this computer
+        from its app, over Tailscale or the same Wi-Fi.
+      </p>
+      <ol class="muted small dev-steps">
+        <li>Press <b>Pair a phone or tablet…</b> here.</li>
+        <li>In the app: <b>Add a computer</b>, then scan the QR code (or type the address and code).</li>
+        <li>Approve here when both screens show the same six digits, and choose full access or view only.</li>
+      </ol>
+      {#if !settings.remoteAccess}
+        <p class="muted small">
+          Pairing needs Remote access.
+          <button class="link-btn" onclick={() => (tab = "remote")}>Turn it on in Remote</button>
+        </p>
+      {:else if !settings.companion}
+        <p class="muted small">
+          Pairing needs the playdown-remote companion running.
+          <button class="link-btn" onclick={() => (tab = "remote")}>See Remote</button>
+        </p>
+      {:else}
+        <div class="section-head dev-paired">
+          <h3>Paired</h3>
+        </div>
+        <PairedDevices />
+        <p class="muted small">
+          A paired device keeps working after you restart this computer; revoke it here to cut it
+          off. The browser link in Remote still works on its own.
+        </p>
       {/if}
     </section>
     {/if}

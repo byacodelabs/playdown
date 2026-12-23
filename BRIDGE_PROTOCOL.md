@@ -13,7 +13,7 @@ status) to companion processes — e.g. [`playdown-remote`](https://github.com/z
 
 | op | fields | effect |
 |---|---|---|
-| `hello` | `v` (int), `name`?, `version`?, `pid`?, `caps`? | handshake; server replies `hello`. The optional fields identify the companion in Playdown's Settings. `caps` (string list) opts in to extensions; today only `"claude-ui"` (see [Chat-UI sessions](#chat-ui-sessions-capability-claude-ui)). |
+| `hello` | `v` (int), `name`?, `version`?, `pid`?, `caps`? | handshake; server replies `hello`. The optional fields identify the companion in Playdown's Settings. `caps` (string list) opts in to extensions: `"claude-ui"` (see [Chat-UI sessions](#chat-ui-sessions-capability-claude-ui)), `"pair"` (see [Pairing](#pairing-capability-pair)). |
 | `status` | `viewers` (int) | how many devices this companion is serving; shown in Settings |
 | `sessions` | — | server replies a `sessions` snapshot |
 | `attach` | `id` | server replies `scrollback` for that session (~64KB replay) |
@@ -85,6 +85,34 @@ when the list changes: keep the last one.
 `ui_history` event (to every companion with the capability): `{ "ev": "ui_history", cwd, sessions: [{ id, t (title), p (last prompt), m (modified, seconds), sz (bytes), rid (the open chat row for it, or null) }] }`, newest first, at most 60.
 
 All of it is text a model wrote: render it as text, never as HTML.
+
+## Pairing (capability `pair`)
+
+How a phone or tablet becomes a *paired device*: a one-time code, shown as a QR in Settings, approved by a person on the computer. The companion owns the pairing window and the device list (`~/.playdown/devices.json`, only token hashes); Playdown is where a person decides. On this capability the usual roles are swapped for the lines that carry those decisions: Playdown sends `ev` lines, the companion answers with `op` lines.
+
+Playdown → companion (only to companions that declared `pair`):
+
+| ev | fields | effect |
+|---|---|---|
+| `pair_open` | - | start a window: a new single-use code, valid 5 minutes |
+| `pair_cancel` | - | close the window |
+| `pair_decision` | `pid`, `approve`, `access` (`full`\|`view`) | answer a request |
+| `device_revoke` | `id` | delete the device; its open connections close at once |
+| `device_rename` | `id`, `name` | |
+| `devices_get` | - | companion replies with `devices` |
+
+Companion → Playdown:
+
+| op | fields |
+|---|---|
+| `pair_code` | `code` (`K7Q2-9XMF`), `ttl` (s), `name` (computer), `addrs` (`[{addr, kind: "tailscale"\|"lan"}]`, Tailscale first), `payload` (the `playdown://pair?c=…&a=…&n=…` link the QR holds), `qr_svg` |
+| `pair_request` | `pid`, `deviceName`, `platform`, `via`, `encrypted`, `confirm` (six digits, the same on the device) |
+| `pair_end` | `reason`: `approved` \| `denied` \| `expired` \| `timeout` \| `cancelled` \| `device_left` |
+| `devices` | `devices: [{id, name, platform, access, created, last_seen, via, online}]` (sent on connect and on every change; never carries a token or hash) |
+
+Rules both sides keep: the code works once and is burned by the first device that presents it; five wrong codes close the window; a wrong, expired, used or absent code get the same answer; the code alone never pairs, a `pair_decision` with `approve: true` must follow. Playdown ignores `pair_code` and `pair_request` unless Settings has a pairing dialog open (`pair_open` was sent and not ended), and closes the window when the dialog closes. `confirm` is the first four bytes of SHA-256(`CODE:nonce`) read as a big-endian number, mod 1,000,000, zero-padded to six digits (`CODE` without the dash, upper case; `nonce` is what the device sent).
+
+A device then connects to the companion with its token (`/ws?dt=<token>`; the per-run browser token `?token=` keeps working). HTTP on the companion: `GET /info` (`name`, `proto`, `version`, `pairing`) and `POST /pair` (`code`, `deviceName`, `platform`, `nonce` → `token`, `access`, `deviceId`, `computerName`; it waits for the person's answer, at most two minutes).
 
 ## Notes for companion authors
 
