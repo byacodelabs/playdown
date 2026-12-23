@@ -20,6 +20,8 @@
   import ServerPanel from "./ServerPanel.svelte";
   import MetersPanel from "./MetersPanel.svelte";
   import Outline from "./Outline.svelte";
+  import { groups } from "../stores/groups.svelte";
+  import { AGENT_SETUP_PATH } from "../fileKind";
 
   /** Width of the tab rail that stays when the sidebar is collapsed. */
   const RAIL = 38;
@@ -46,6 +48,9 @@
   };
 
   const shown = (v: SideView) => settings.sidebarVisible && settings.sideViews.includes(v);
+  // Agent setup is a table too wide for the sidebar: its rail icon opens a
+  // tab in the editor area and lights up while that tab is in front.
+  const setupActive = $derived(groups.activeTab?.path === AGENT_SETUP_PATH);
 
   let { side }: { side: Side } = $props();
 
@@ -115,6 +120,16 @@
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{@html ICONS[v]}</svg>
       </button>
     {/each}
+    <span class="rail-sep" aria-hidden="true"></span>
+    <button
+      class="rail-btn"
+      class:on={setupActive}
+      title="Agent setup: the skills, rules and subagents each agent reads (beta)"
+      aria-label="Agent setup"
+      onclick={() => groups.openAgentSetup()}
+    >
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/><path d="M3 15h18"/><path d="M10 4v16"/></svg>
+    </button>
   </nav>
   {#if settings.sidebarVisible}
     <div class="side-stack">

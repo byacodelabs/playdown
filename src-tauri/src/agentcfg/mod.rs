@@ -1,0 +1,516 @@
+//! Agent setup: one table of the skills, rules and subagents that each coding
+//! agent on this computer reads (Claude Code, Codex, OpenCode, Copilot CLI,
+//! Antigravity).
+//!
+//! Everything is worked out from the files on disk each time the tab asks.
+//! There is no copy of its own, no cache, no watcher and no background work.
+//! This first version only reads.
+//!
+//! Which agent reads which folder is written down once, in the maps at the
+//! top of `skills.rs`, `rules.rs` and `subagents.rs`. Agents change often, so
+//! each entry names the docs page it came from and the day it was checked:
+//! keeping up should mean editing those maps and nothing else.
+
+mod md;
+mod rules;
+mod sections;
+mod skills;
+mod subagents;
+mod toml_min;
+
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+
+/// A set of agents: one bit per agent, in column order.
+pub(crate) type Mask = u8;
+pub(crate) const CLAUDE: Mask = 1;
+pub(crate) const CODEX: Mask = 1 << 1;
+pub(crate) const OPENCODE: Mask = 1 << 2;
+pub(crate) const COPILOT: Mask = 1 << 3;
+pub(crate) const ANTIGRAVITY: Mask = 1 << 4;
+
+pub(crate) struct AgentDef {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// The command looked for when the config folder is missing.
+    tool: &'static str,
+}
+
+/// Column order. A cell's index in a row is the agent's index here.
+pub(crate) const AGENTS: [AgentDef; 5] = [
+    AgentDef {
+        id: "claude",
+        name: "Claude Code",
+        tool: "claude",
+    },
+    AgentDef {
+        id: "codex",
+        name: "Codex",
+        tool: "codex",
+    },
+    AgentDef {
+        id: "opencode",
+        name: "OpenCode",
+        tool: "opencode",
+    },
+    AgentDef {
+        id: "copilot",
+        name: "Copilot CLI",
+        tool: "copilot",
+    },
+    AgentDef {
+        id: "antigravity",
+        name: "Antigravity",
+        tool: "agy",
+    },
+];
+
+pub(crate) fn bit(agent: usize) -> Mask {
+    1 << agent
+}
+
+/// Every folder this feature looks at, worked out once per call. Tests build
+/// one over a temporary folder.
+pub(crate) struct Layout {
+    pub home: PathBuf,
+    /// Some = the project's own files, None = the user's (global) ones.
+    pub root: Option<PathBuf>,
+    pub claude: PathBuf,
+    pub codex: PathBuf,
+    pub opencode: PathBuf,
+    pub copilot: PathBuf,
+    /// `~/.gemini`: Antigravity kept the folder of Gemini CLI.
+    pub gemini: PathBuf,
+    /// `~/.agents`, read by every agent except Claude Code.
+    pub shared: PathBuf,
+    /// User-level CLAUDE.md files. A project under the home folder has them
+    /// "above" it, and they must not count as project files.
+    pub user_claude_md: Vec<PathBuf>,
+}
+
+impl Layout {
+    /// `env` gives a variable's value, with unset and empty both as None.
+    pub(crate) fn new(
+        home: &Path,
+        root: Option<&Path>,
+        env: &dyn Fn(&str) -> Option<PathBuf>,
+    ) -> Self {
+        let claude = env("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"));
+        let mut user_claude_md = vec![claude.join("CLAUDE.md")];
+        let default = home.join(".claude/CLAUDE.md");
+        if !user_claude_md.contains(&default) {
+            user_claude_md.push(default);
+        }
+        Layout {
+            home: home.to_path_buf(),
+            root: root.map(Path::to_path_buf),
+            codex: env("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
+            opencode: env("XDG_CONFIG_HOME")
+                .map(|d| d.join("opencode"))
+                .unwrap_or_else(|| home.join(".config/opencode")),
+            copilot: env("COPILOT_HOME").unwrap_or_else(|| home.join(".copilot")),
+            gemini: home.join(".gemini"),
+            shared: home.join(".agents"),
+            claude,
+            user_claude_md,
+        }
+    }
+}
+
+/// The layout for this process, and the stand-in home folder when a debug
+/// build runs with `PLAYDOWN_AGENTCFG_HOME` (for trying things on a copy).
+fn current(root: Option<&Path>) -> Option<(Layout, Option<String>)> {
+    let real = crate::proc::home()?;
+    let fake = std::env::var_os("PLAYDOWN_AGENTCFG_HOME").filter(|v| !v.is_empty());
+    if let (true, Some(fake)) = (cfg!(debug_assertions), fake) {
+        let fake = PathBuf::from(fake);
+        // CLAUDE_CONFIG_DIR and friends point at the real folders: ignore them.
+        let mut layout = Layout::new(&fake, root, &|_| None);
+        layout.user_claude_md.push(real.join(".claude/CLAUDE.md"));
+        return Some((layout, Some(show(&fake))));
+    }
+    let env = |key: &str| {
+        std::env::var_os(key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    Some((Layout::new(&real, root, &env), None))
+}
+
+// ---- what the tab gets -----------------------------------------------------
+
+#[derive(Serialize, Default)]
+pub struct Scan {
+    /// False on Windows: this version relies on symlinks.
+    supported: bool,
+    /// The stand-in home folder of a debug build.
+    sandbox: Option<String>,
+    home: String,
+    root: Option<String>,
+    agents: Vec<AgentInfo>,
+    skills: Vec<Row>,
+    rules: Vec<Row>,
+    subagents: Vec<Row>,
+    notes: Vec<Note>,
+    extras: Vec<Extra>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct AgentInfo {
+    id: &'static str,
+    name: &'static str,
+    /// Its config folder exists, or its command was found. There is no "not
+    /// installed": an app started from the Dock cannot see every PATH folder.
+    present: bool,
+    dir: String,
+    /// Why this agent's rules cannot be changed from here, if so.
+    rules_locked: Option<String>,
+}
+
+/// One skill, rule or subagent.
+#[derive(Serialize, Default)]
+pub(crate) struct Row {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// One per agent, in `AGENTS` order.
+    pub cells: Vec<Cell>,
+    pub places: Vec<Place>,
+    pub source: Option<Source>,
+    /// Why this row belongs to something else and is only shown.
+    pub read_only: Option<String>,
+    /// Rule: the section text. Subagent: the start of its prompt.
+    pub body: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Cell {
+    /// "on" | "off" | "differs" | "unknown"
+    pub state: &'static str,
+    /// "claude" when OpenCode gets the rule from Claude Code's file.
+    pub via: Option<&'static str>,
+    pub locked: Option<String>,
+}
+
+/// Where a copy of the item is.
+#[derive(Serialize, Default)]
+pub(crate) struct Place {
+    pub path: String,
+    /// The real folder, when `path` is a link.
+    pub link_to: Option<String>,
+    pub broken: bool,
+    /// 0 = the row's main version; other numbers have different content.
+    pub variant: usize,
+    /// Rule: the heading's line in the file.
+    pub line: Option<usize>,
+    pub note: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Source {
+    /// "skills-cli" | "plugin" | "synced"
+    pub kind: &'static str,
+    pub label: String,
+}
+
+/// Something the user should know: a trap or a limit, never an error.
+#[derive(Serialize)]
+pub(crate) struct Note {
+    /// "skills" | "rules" | "subagents"
+    pub kind: &'static str,
+    pub agent: Option<&'static str>,
+    pub text: String,
+}
+
+/// Read by an agent too, but not handled in this table.
+#[derive(Serialize)]
+pub(crate) struct Extra {
+    pub kind: &'static str,
+    pub agent: Option<&'static str>,
+    pub text: String,
+    pub path: String,
+}
+
+// ---- helpers shared by the three scans -------------------------------------
+
+pub(crate) fn show(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+pub(crate) fn clip(text: &str, max_chars: usize) -> String {
+    text.chars().take(max_chars).collect()
+}
+
+/// Ok(None) = no such file. Err = there is one, but it cannot be handled.
+pub(crate) fn read_text(path: &Path, max_bytes: u64) -> Result<Option<String>, &'static str> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Ok(None);
+    };
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    if meta.len() > max_bytes {
+        return Err("it is too large");
+    }
+    let bytes = std::fs::read(path).map_err(|_| "it could not be read")?;
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| "it is not UTF-8 text")
+}
+
+/// The version held by the most agents; on a tie, by the leftmost column.
+pub(crate) fn main_variant(holders: &[Mask]) -> usize {
+    let mut best = 0;
+    for (i, m) in holders.iter().enumerate() {
+        let b = holders[best];
+        if m.count_ones() > b.count_ones()
+            || (m.count_ones() == b.count_ones() && m.trailing_zeros() < b.trailing_zeros())
+        {
+            best = i;
+        }
+    }
+    best
+}
+
+/// A cell from what its agent reads: the main version, another version, or a
+/// place nobody can vouch for.
+pub(crate) fn cell(main: bool, other: bool, unknown: bool) -> Cell {
+    let state = if other {
+        "differs"
+    } else if main {
+        "on"
+    } else if unknown {
+        "unknown"
+    } else {
+        "off"
+    };
+    Cell {
+        state,
+        via: None,
+        locked: None,
+    }
+}
+
+/// Main version first, the others after it in the order they were found.
+pub(crate) fn renumber(variant: usize, main: usize) -> usize {
+    match variant.cmp(&main) {
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Less => variant + 1,
+        std::cmp::Ordering::Greater => variant,
+    }
+}
+
+// ---- scan ------------------------------------------------------------------
+
+/// `found` says whether an agent's command is on this computer.
+pub(crate) fn scan(l: &Layout, sandbox: Option<String>, found: &dyn Fn(&str) -> bool) -> Scan {
+    let mut notes = Vec::new();
+    let mut extras = Vec::new();
+    let skills = skills::scan(l, &mut notes);
+    let rules = rules::scan(l, &mut notes, &mut extras);
+    let subagents = subagents::scan(l);
+    let dirs = [&l.claude, &l.codex, &l.opencode, &l.copilot, &l.gemini];
+    let agents = AGENTS
+        .iter()
+        .zip(dirs)
+        .zip(rules.locked)
+        .map(|((a, dir), rules_locked)| AgentInfo {
+            id: a.id,
+            name: a.name,
+            present: dir.is_dir() || found(a.tool),
+            dir: show(dir),
+            rules_locked,
+        })
+        .collect();
+    Scan {
+        supported: true,
+        sandbox,
+        home: show(&l.home),
+        root: l.root.as_deref().map(show),
+        agents,
+        skills,
+        rules: rules.rows,
+        subagents,
+        notes,
+        extras,
+    }
+}
+
+/// `root` = the open project folder for the project's own files, or nothing
+/// for the user's. Reads only.
+#[tauri::command(async)]
+pub fn agentcfg_scan(root: Option<String>) -> Scan {
+    if cfg!(windows) {
+        return Scan::default();
+    }
+    let root = root.map(PathBuf::from).filter(|r| r.is_dir());
+    let Some((layout, sandbox)) = current(root.as_deref()) else {
+        return Scan {
+            supported: true,
+            ..Scan::default()
+        };
+    };
+    scan(&layout, sandbox, &|tool| {
+        crate::proc::find_tool(tool).is_some()
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    use super::*;
+
+    /// A temporary folder that is removed when the test ends.
+    pub(crate) struct Tmp(pub PathBuf);
+
+    impl Tmp {
+        pub(crate) fn new(tag: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let base =
+                std::env::temp_dir().join(format!("pdac-{tag}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&base).unwrap();
+            Tmp(base.canonicalize().unwrap())
+        }
+
+        pub(crate) fn home(&self) -> PathBuf {
+            self.0.join("home")
+        }
+
+        /// The user's (global) layout, without any environment override.
+        pub(crate) fn global(&self) -> Layout {
+            Layout::new(&self.home(), None, &|_| None)
+        }
+
+        pub(crate) fn project(&self) -> Layout {
+            Layout::new(&self.home(), Some(&self.0.join("proj")), &|_| None)
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub(crate) fn put(p: &Path, text: &str) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn link(target: &Path, at: &Path) {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, at).unwrap();
+    }
+
+    pub(crate) fn states(row: &Row) -> Vec<&'static str> {
+        row.cells.iter().map(|c| c.state).collect()
+    }
+
+    pub(crate) fn find<'a>(rows: &'a [Row], name: &str) -> &'a Row {
+        rows.iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("no row named {name}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testutil::*;
+    use super::*;
+
+    #[test]
+    fn layout_defaults_and_overrides() {
+        let home = Path::new("/h");
+        let l = Layout::new(home, None, &|_| None);
+        assert_eq!(l.claude, home.join(".claude"));
+        assert_eq!(l.codex, home.join(".codex"));
+        assert_eq!(l.opencode, home.join(".config/opencode"));
+        assert_eq!(l.copilot, home.join(".copilot"));
+        assert_eq!(l.gemini, home.join(".gemini"));
+        assert_eq!(l.shared, home.join(".agents"));
+        assert_eq!(l.user_claude_md, vec![home.join(".claude/CLAUDE.md")]);
+
+        let env = |key: &str| match key {
+            "CLAUDE_CONFIG_DIR" => Some(PathBuf::from("/x/claude")),
+            "CODEX_HOME" => Some(PathBuf::from("/x/codex")),
+            "XDG_CONFIG_HOME" => Some(PathBuf::from("/x/cfg")),
+            "COPILOT_HOME" => Some(PathBuf::from("/x/copilot")),
+            _ => None,
+        };
+        let l = Layout::new(home, Some(Path::new("/p")), &env);
+        assert_eq!(l.claude, Path::new("/x/claude"));
+        assert_eq!(l.codex, Path::new("/x/codex"));
+        assert_eq!(l.opencode, Path::new("/x/cfg/opencode"));
+        assert_eq!(l.copilot, Path::new("/x/copilot"));
+        assert_eq!(l.root.as_deref(), Some(Path::new("/p")));
+        // Both the moved file and the default one are user files.
+        assert_eq!(l.user_claude_md.len(), 2);
+    }
+
+    #[test]
+    fn main_variant_prefers_most_agents_then_leftmost() {
+        assert_eq!(main_variant(&[CLAUDE, CODEX | COPILOT]), 1);
+        assert_eq!(main_variant(&[CODEX, CLAUDE]), 1);
+        assert_eq!(main_variant(&[CLAUDE | OPENCODE, CODEX | COPILOT]), 0);
+        assert_eq!((renumber(2, 2), renumber(0, 2), renumber(3, 2)), (0, 1, 3));
+    }
+
+    #[test]
+    fn an_empty_home_gives_an_empty_table() {
+        let tmp = Tmp::new("empty");
+        let s = scan(&tmp.global(), None, &|_| false);
+        assert!(s.supported && s.skills.is_empty() && s.rules.is_empty());
+        assert!(s.subagents.is_empty() && s.notes.is_empty() && s.extras.is_empty());
+        assert_eq!(s.agents.len(), 5);
+        assert!(s.agents.iter().all(|a| !a.present));
+
+        // A config folder or a found command makes the agent "present".
+        std::fs::create_dir_all(tmp.home().join(".codex")).unwrap();
+        let s = scan(&tmp.global(), None, &|tool| tool == "agy");
+        let present: Vec<&str> = s
+            .agents
+            .iter()
+            .filter(|a| a.present)
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(present, ["codex", "antigravity"]);
+    }
+
+    /// Reads the real home folder and prints a summary. Changes nothing:
+    /// `cargo test --lib agentcfg::tests::live -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live() {
+        let root = std::env::var_os("PLAYDOWN_AGENTCFG_ROOT").map(PathBuf::from);
+        let (layout, _) = current(root.as_deref()).unwrap();
+        let s = scan(&layout, None, &|tool| {
+            crate::proc::find_tool(tool).is_some()
+        });
+        for a in &s.agents {
+            println!("{:12} present={} {}", a.id, a.present, a.dir);
+        }
+        for (kind, rows) in [
+            ("skill", &s.skills),
+            ("rule", &s.rules),
+            ("subagent", &s.subagents),
+        ] {
+            for r in rows {
+                let ro = if r.read_only.is_some() {
+                    " (read only)"
+                } else {
+                    ""
+                };
+                println!("{kind:8} {:34} {:?}{ro}", r.name, states(r));
+            }
+        }
+        for n in &s.notes {
+            println!("note  {:9} {:?} {}", n.kind, n.agent, n.text);
+        }
+        for e in &s.extras {
+            println!("extra {:9} {:?} {} [{}]", e.kind, e.agent, e.text, e.path);
+        }
+    }
+}

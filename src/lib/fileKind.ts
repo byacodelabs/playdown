@@ -1,4 +1,7 @@
-export type FileKind = "markdown" | "json" | "image" | "text" | "diff" | "code";
+export type FileKind = "markdown" | "json" | "image" | "text" | "diff" | "code" | "agents";
+
+/** The one virtual tab of the Agent setup table (no file behind it). */
+export const AGENT_SETUP_PATH = "agentsetup://";
 
 const IMAGE_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
 const MARKDOWN_RE = /\.(md|markdown|mdx|mdown)$/i;
@@ -10,6 +13,7 @@ const CODE_BASENAME_RE = /(^|\/)(dockerfile|makefile|cmakelists\.txt)$/i;
 
 export function fileKind(path: string): FileKind {
   if (path.startsWith("diff://") || path.startsWith("gitdiff://")) return "diff";
+  if (path === AGENT_SETUP_PATH) return "agents";
   if (IMAGE_RE.test(path)) return "image";
   if (/\.json$/i.test(path)) return "json";
   if (MARKDOWN_RE.test(path)) return "markdown";
