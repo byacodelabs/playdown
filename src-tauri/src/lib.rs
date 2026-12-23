@@ -238,17 +238,40 @@ fn is_dir(path: String) -> bool {
 struct PathInfo {
     path: String,
     dir: bool,
-    /// A file the editor can show: small, and text (no NUL byte, valid UTF-8).
-    text: bool,
+}
+
+/// `full` spelled as the file tree spells it: no `./`, no `..`, no slash at the
+/// end. One file then has one path, so it opens in one tab and its row is found.
+fn tidy(full: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    let mut up = false;
+    for c in full.components() {
+        if c == Component::ParentDir {
+            up = true;
+            out.pop();
+        } else {
+            out.push(c);
+        }
+    }
+    // `..` after a symlink leads somewhere else than the text says.
+    if up && !matches!((fs::canonicalize(full), fs::canonicalize(&out)), (Ok(a), Ok(b)) if a == b) {
+        return full.to_path_buf();
+    }
+    out
 }
 
 /// Biggest file the chat opens in the editor by itself.
 const MAX_OPEN_TEXT: u64 = 2 << 20;
 
-/// Is `path` a text file of a size the editor handles? Looks at its first 8 KB only.
-fn is_text_file(path: &Path, len: u64) -> bool {
+/// Can the editor show this file: small, and text (no NUL byte, valid UTF-8 in
+/// its first 8 KB)? Its own command, for when a path is clicked: reading a file
+/// can make macOS ask for access, or a cloud folder download it, which a path
+/// that is only mentioned in a chat must not do.
+#[tauri::command(async)]
+fn is_text_file(path: PathBuf) -> bool {
     use std::io::Read;
-    if len > MAX_OPEN_TEXT {
+    if !fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_OPEN_TEXT) {
         return false;
     }
     let mut buf = [0u8; 8192];
@@ -280,9 +303,8 @@ fn resolve_path(raw: &str, base: Option<&str>) -> Option<PathInfo> {
         // An empty base would mean the folder the app itself runs in.
         PathBuf::from(base.filter(|b| !b.trim().is_empty())?).join(raw)
     };
-    let meta = fs::metadata(&full).ok()?;
-    let text = meta.is_file() && is_text_file(&full, meta.len());
-    Some(PathInfo { path: full.to_string_lossy().into_owned(), dir: meta.is_dir(), text })
+    let dir = fs::metadata(&full).ok()?.is_dir();
+    Some(PathInfo { path: tidy(&full).to_string_lossy().into_owned(), dir })
 }
 
 #[tauri::command]
@@ -848,6 +870,7 @@ pub fn run() {
             quota::agent_folders_found,
             is_dir,
             path_info,
+            is_text_file,
             read_file,
             write_file,
             create_file,
@@ -1014,20 +1037,49 @@ mod tree_tests {
         fs::create_dir_all(&d).unwrap();
         let w = |n: &str, b: &[u8]| {
             fs::write(d.join(n), b).unwrap();
-            resolve_path(n, Some(&d.to_string_lossy())).unwrap()
+            is_text_file(d.join(n))
         };
-        assert!(w("a.md", "halo \u{2713} dunia".as_bytes()).text);
-        assert!(w("empty.txt", b"").text);
-        assert!(!w("bin.dat", &[0x50, 0x4b, 0x03, 0x04, 0x00, 0x01]).text);
-        assert!(!w("bad.txt", &[b'a', 0xff, 0xfe, b'b']).text);
+        assert!(w("a.md", "halo \u{2713} dunia".as_bytes()));
+        assert!(w("empty.txt", b""));
+        assert!(!w("bin.dat", &[0x50, 0x4b, 0x03, 0x04, 0x00, 0x01]));
+        assert!(!w("bad.txt", &[b'a', 0xff, 0xfe, b'b']));
         // a multi-byte character cut by the 8 KB peek is still text
         let mut big = vec![b'a'; 8191];
         big.extend("\u{e9}".as_bytes());
-        assert!(w("cut.txt", &big).text);
+        assert!(w("cut.txt", &big));
         // too big for the editor
-        assert!(!w("huge.txt", &vec![b'a'; (MAX_OPEN_TEXT + 1) as usize]).text);
-        // a folder is not text
-        assert!(!resolve_path(".", Some(&d.to_string_lossy())).unwrap().text);
+        assert!(!w("huge.txt", &vec![b'a'; (MAX_OPEN_TEXT + 1) as usize]));
+        // a folder is not text, and neither is what is not there
+        assert!(!is_text_file(d.clone()));
+        assert!(!is_text_file(d.join("nope")));
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn one_file_has_one_path_however_it_is_written() {
+        let d = std::env::temp_dir().join(format!("pd-tidy-{}", std::process::id()));
+        touch(&d.join("src/ui/a.md"));
+        let base = d.to_string_lossy().into_owned();
+        let at = |raw: &str| resolve_path(raw, Some(&base)).unwrap().path;
+        let file = d.join("src").join("ui").join("a.md").to_string_lossy().into_owned();
+        for raw in ["src/ui/a.md", "./src/ui/a.md", "src/./ui//a.md", "src/../src/ui/a.md", &format!("{base}/./src/ui/a.md")] {
+            assert_eq!(at(raw), file, "{raw}");
+        }
+        let folder = d.join("src").join("ui").to_string_lossy().into_owned();
+        for raw in ["src/ui", "src/ui/", "./src/ui/", "src/ui/."] {
+            assert_eq!(at(raw), folder, "{raw}");
+        }
+        assert_eq!(at("./"), base);
+        assert_eq!(at("/"), Path::new("/").to_string_lossy());
+        #[cfg(unix)]
+        {
+            // `link/..` is the folder above the link's target, not the one the link is in.
+            touch(&d.join("other/deep/x.md"));
+            touch(&d.join("other/a.md"));
+            std::os::unix::fs::symlink(d.join("other/deep"), d.join("link")).unwrap();
+            assert_eq!(at("link/x.md"), d.join("link/x.md").to_string_lossy());
+            assert_eq!(at("link/../a.md"), format!("{base}/link/../a.md"));
+        }
         fs::remove_dir_all(&d).ok();
     }
 

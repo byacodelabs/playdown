@@ -10,7 +10,8 @@ import { isImage } from "../fileKind";
 import { inWorkspace, showInExplorer } from "../explorerReveal";
 
 /** What a click in the chat landed on: a web link or a path on this computer. */
-export type LinkTarget = { kind: "url"; url: string } | { kind: "path"; raw: string };
+type PathTarget = { kind: "path"; raw: string };
+export type LinkTarget = { kind: "url"; url: string } | PathTarget;
 
 const URL_RE = /^https?:\/\/[^\s<>"]+$/i;
 const MAX = 1000;
@@ -89,7 +90,7 @@ export function targetAt(e: MouseEvent): LinkTarget | null {
   return asTarget(wordAt(e.clientX, e.clientY), false, true);
 }
 
-type PathInfo = { path: string; dir: boolean; text: boolean };
+type PathInfo = { path: string; dir: boolean };
 
 /** Answers for paths already asked about, for a few seconds: a file can be created or
  *  deleted meanwhile. */
@@ -137,16 +138,23 @@ export async function follow(t: LinkTarget, cwd: string) {
   else if (strong(t.raw)) ui.flash(`Not found on this computer: ${t.raw}`, "error", 2500);
 }
 
+/** Can Playdown show it (text, or an image)? Reads the file, so only ask for one that was
+ *  clicked, not for every path in a message. */
+async function canShow(info: PathInfo): Promise<boolean> {
+  if (info.dir) return false;
+  return isImage(info.path) || (await invoke<boolean>("is_text_file", { path: info.path }).catch(() => false));
+}
+
 /** Plain click on a path: show it in the file explorer, and open it in the editor when
- *  Playdown can show it (text, or an image). A file it cannot show, or a folder, is only
- *  highlighted in the explorer. */
-export async function openPath(raw: string, cwd: string) {
+ *  Playdown can show it. A file it cannot show, or a folder, is only highlighted in the
+ *  explorer. */
+async function openPath({ raw }: PathTarget, cwd: string) {
   const info = await resolve(raw, cwd);
   if (!info) {
     if (strong(raw)) ui.flash(`Not found on this computer: ${raw}`, "error", 2500);
     return;
   }
-  const canOpen = !info.dir && (info.text || isImage(info.path));
+  const canOpen = await canShow(info);
   if (canOpen) {
     await groups.openFile(info.path).catch((err) => ui.flash(`Couldn't open ${info.path}: ${err}`));
   }
@@ -162,7 +170,7 @@ export async function openPath(raw: string, cwd: string) {
 
 /** The link or inline code span under a plain click, when it is a path (a bare word in
  *  prose is left alone: only ⌘-click goes for those). */
-function plainPathAt(e: MouseEvent): string | null {
+function plainPathAt(e: MouseEvent): PathTarget | null {
   const el = e.target as HTMLElement | null;
   if (!el?.closest || el.closest("input, textarea, [contenteditable]")) return null;
   const sel = window.getSelection();
@@ -172,12 +180,12 @@ function plainPathAt(e: MouseEvent): string | null {
     const href = a.getAttribute("href") ?? "";
     if (href.startsWith("#")) return null;
     const t = asTarget(href, true) ?? asTarget(a.textContent ?? "", true);
-    return t?.kind === "path" ? t.raw : null;
+    return t?.kind === "path" ? t : null;
   }
   const code = el.closest("code");
   if (code && !code.closest("pre") && code.classList.contains("cu-pathlink")) {
     const t = asTarget(code.textContent ?? "", true);
-    return t?.kind === "path" ? t.raw : null;
+    return t?.kind === "path" ? t : null;
   }
   return null;
 }
@@ -193,7 +201,7 @@ async function menuFor(t: LinkTarget, cwd: string): Promise<MenuItem[]> {
   const info = await resolve(t.raw, cwd);
   if (!info) return [];
   return [
-    { label: !info.dir && (info.text || isImage(info.path)) ? "Open in Playdown" : "Show in File Explorer", action: () => void openPath(info.path, cwd) },
+    { label: (await canShow(info)) ? "Open in Playdown" : "Show in File Explorer", action: () => void openPath(t, cwd) },
     { label: REVEAL_LABEL, action: () => reveal(info.path) },
     { label: "Copy Path", action: () => void copyText(info.path) },
   ];
@@ -223,10 +231,10 @@ export function chatLinks(node: HTMLElement, { cwd, messageItems }: ChatLinksOpt
     }
     const href = a?.getAttribute("href") ?? "";
     if (/^https?:\/\//i.test(href)) return openLink(href);
-    const raw = plainPathAt(e);
-    if (raw) {
+    const path = plainPathAt(e);
+    if (path) {
       e.stopPropagation();
-      void openPath(raw, cwd());
+      void openPath(path, cwd());
     }
   }
   // One menu for all of it. Whether a path exists is known only after asking, too late to
