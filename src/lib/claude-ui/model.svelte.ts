@@ -606,6 +606,11 @@ export class ChatModel {
     }
     if (live) return; // our own prompts are added by addUser
     if (line.parent_tool_use_id) return; // a subagent's prompt
+    // Claude Code's own note in the transcript, not something you sent.
+    if (/^\[Request interrupted by user( for tool use)?\]$/.test(text.trim())) {
+      this.notice("Stopped.");
+      return;
+    }
     const cmd = tag(text, "command-name");
     const blocks = Array.isArray(content) ? content.filter((b: any) => b?.type === "image") : [];
     const images = blocks.length;

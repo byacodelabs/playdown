@@ -198,6 +198,19 @@ export function localReply(t: Turn): { label: string | null; text: string } | nu
   return { label, text };
 }
 
+/** What you sent in this chat, oldest first, to bring back in the message box.
+ *  The same text twice in a row counts once; the model and effort commands are
+ *  left out, since the menus under the box send them too. */
+export function sentTexts(turns: Turn[]): string[] {
+  const out: string[] = [];
+  for (const { user } of turns) {
+    const text = user?.text.trim();
+    if (!text || text === out.at(-1) || user?.command === "/model" || user?.command === "/effort") continue;
+    out.push(text);
+  }
+  return out;
+}
+
 // ---- model + effort choices (desktop menu and phone view) --------------------
 
 // Shown until the CLI's own list arrives (same wording the CLI uses).

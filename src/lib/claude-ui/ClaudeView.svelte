@@ -11,6 +11,7 @@
   import PermissionCard from "./PermissionCard.svelte";
   import Composer from "./Composer.svelte";
   import AgentsPill from "./AgentsPill.svelte";
+  import CopyButton from "./CopyButton.svelte";
   import "./claude-ui.css";
 
   // A chat-UI Claude session in the terminal stage: same slot, same
@@ -237,7 +238,10 @@
                   {/if}
                   {att.body}
                 </div>
-                {#if t.at}<div class="cu-time" title={fmtFull(t.at)}>{fmtClock(t.at)}</div>{/if}
+                <div class="cu-time">
+                  {#if t.user.text.trim()}<CopyButton text={t.user.text} title="Copy message" />{/if}
+                  {#if t.at}<span title={fmtFull(t.at)}>{fmtClock(t.at)}</span>{/if}
+                </div>
               {/if}
               <Rows rows={t.rows} {session} />
             {/if}

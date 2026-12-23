@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { ClaudeUiSession } from "./session.svelte";
   import { PERMISSION_MODES, modeLabel } from "./protocol";
-  import { fmtTokens, prettyModel } from "./tools";
+  import { fmtTokens, prettyModel, sentTexts } from "./tools";
   import { fuzzyScore } from "../fuzzy";
   import { workspace } from "../stores/workspace.svelte";
   import ModelMenu from "./ModelMenu.svelte";
@@ -36,9 +36,67 @@
   const chat = $derived(session.chat);
   const busy = $derived(chat.busy || session.starting);
 
+  // ---- earlier messages (Up / Down) ----------------------------------------
+  /** Going back through what you sent; `draft` is what was in the box before. */
+  let recall = $state.raw<{ list: string[]; at: number; draft: string } | null>(null);
+  /** The box shows an earlier message as it was sent. Editing it makes it a new draft. */
+  const recalling = $derived(!!recall && text === recall.list[recall.at]);
+
+  /** Is the cursor on the first (or last) line on screen, wrapped lines included?
+   *  Only there do the arrows leave the text. */
+  function onEdgeLine(first: boolean): boolean {
+    const at = ta.selectionStart;
+    if (at === (first ? 0 : text.length)) return true;
+    const probe = ta.cloneNode() as HTMLTextAreaElement;
+    probe.placeholder = "";
+    const scrolls = ta.scrollHeight > ta.clientHeight;
+    probe.style.cssText = `position:absolute;visibility:hidden;height:0;width:${ta.offsetWidth}px;overflow-y:${scrolls ? "scroll" : "hidden"}`;
+    ta.after(probe);
+    const height = (v: string) => ((probe.value = v), probe.scrollHeight);
+    // One line is as high as a letter: WebKit makes an empty box a bit higher.
+    const line = height("x");
+    // Measure up to the end of the word, which wraps as a whole, unless it is
+    // longer than a line itself (a URL, Japanese).
+    const rest = /^\S*/.exec(text.slice(at))![0];
+    const word = /\S*$/.exec(text.slice(0, at))![0] + rest;
+    const upTo = text.slice(0, at) + (height(word || "x") === line ? rest : "");
+    const edge = height(upTo || "x") === (first ? line : height(text));
+    probe.remove();
+    return edge;
+  }
+
+  /** Up: the message before; Down: the one after, then the draft. False when the
+   *  key should move the cursor as usual. */
+  function step(up: boolean): boolean {
+    if (ta.selectionStart !== ta.selectionEnd || (!up && !recalling) || !onEdgeLine(up)) return false;
+    let from = recall;
+    if (!from || !recalling) {
+      const list = sentTexts(chat.turns);
+      // An edited message takes the draft's place: the draft joins the list.
+      if (from?.draft.trim()) list.push(from.draft);
+      from = { list, at: list.length, draft: text };
+    }
+    const at = from.at + (up ? -1 : 1);
+    if (at < 0) return false;
+    recall = at < from.list.length ? { ...from, at } : null;
+    text = recall ? recall.list[at] : from.draft;
+    toEnd();
+    return true;
+  }
+  function toEnd() {
+    const at = text.length;
+    queueMicrotask(() => {
+      ta.setSelectionRange(at, at);
+      caret = at;
+      grow();
+      ta.scrollTop = ta.scrollHeight;
+    });
+  }
+
   // ---- "/" commands and "@" files ------------------------------------------
   type Item = { label: string; hint?: string; insert: string };
   const menu = $derived.by((): { kind: "slash" | "file"; from: number; items: Item[]; mid?: boolean } | null => {
+    if (recalling) return null; // an earlier "/command": the arrows go on through the messages
     const before = text.slice(0, caret);
     // A "/" starts a command anywhere: at the start, or after a space or a new line.
     // Not inside a word or a path ("and/or", "src/lib", "https://").
@@ -104,6 +162,7 @@
     text = "";
     images = [];
     caret = 0;
+    recall = null;
     queueMicrotask(grow);
   }
 
@@ -131,7 +190,10 @@
         return;
       }
     }
-    if (e.key === "Tab" && e.shiftKey) {
+    const plain = !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.isComposing;
+    if (plain && (e.key === "ArrowUp" || e.key === "ArrowDown") && step(e.key === "ArrowUp")) {
+      e.preventDefault();
+    } else if (e.key === "Tab" && e.shiftKey) {
       e.preventDefault();
       cycleMode();
     } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -209,7 +271,7 @@
     bind:this={ta}
     bind:value={text}
     rows="1"
-    placeholder={busy ? "Claude is working… (Esc to stop)" : "Ask Claude… ( / commands, @ files, Shift+Enter new line)"}
+    placeholder={busy ? "Claude is working… (Esc to stop)" : "Ask Claude… ( / commands, @ files, ↑ earlier messages, Shift+Enter new line)"}
     spellcheck="false"
     onkeydown={onKey}
     oninput={() => { caret = ta.selectionStart; moved = false; grow(); }}
