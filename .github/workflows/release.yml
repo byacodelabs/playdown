@@ -24,98 +24,26 @@ env:
   VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'dry-run' }}
 
 jobs:
+  # Intel Macs are not part of a release: extra.yml builds them on request.
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest # Apple Silicon
+          - runner: macos-latest # Apple Silicon
             target: aarch64-apple-darwin
             name: macos-arm64
-          - platform: macos-latest # Intel
-            target: x86_64-apple-darwin
-            name: macos-x64
-          - platform: ubuntu-22.04
+          - runner: ubuntu-22.04
             target: ""
             name: linux-x64
-          - platform: windows-latest
+          - runner: windows-latest
             target: ""
             name: windows-x64
-    runs-on: ${{ matrix.platform }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 10
-
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: pnpm
-
-      # Pinned on master, not on the action's `stable` branch: that branch is
-      # regenerated (force-pushed) on every upstream change.
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: "./src-tauri -> target"
-          # Both macOS jobs run the same job on the same OS: keep their
-          # caches apart.
-          key: ${{ matrix.name }}
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build the app
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: pnpm tauri build ${TARGET:+--target "$TARGET"}
-
-      # Under the names the bundler gives them (install.sh and the site pick
-      # assets by those names), plus the macOS .app as a tarball named as
-      # tauri-action named it before: Playdown_<arch>.app.tar.gz.
-      - name: Collect the bundles
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          bundle="src-tauri/target/${TARGET:+$TARGET/}release/bundle"
-          mkdir -p out
-          find "$bundle" -maxdepth 2 -type f ! -name 'rw.*' \( -name '*.dmg' -o -name '*.deb' \
-            -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.msi' -o -name '*-setup.exe' \) \
-            -exec cp {} out/ \;
-          if [ -d "$bundle/macos/Playdown.app" ]; then
-            case "$TARGET" in aarch64-*) arch=aarch64 ;; *) arch=x64 ;; esac
-            tar -C "$bundle/macos" -czf "out/Playdown_${arch}.app.tar.gz" Playdown.app
-          fi
-          ls -l out
-          [ -n "$(ls out)" ] || { echo "no bundles under $bundle"; exit 1; }
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: app-${{ matrix.name }}
-          path: out/*
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/bundle.yml
+    with:
+      runner: ${{ matrix.runner }}
+      target: ${{ matrix.target }}
+      name: ${{ matrix.name }}
 
   # The helper Playdown installs on servers for remote workspaces (server/):
   # static Linux binaries, attached to the same release so the app can fetch
@@ -224,9 +152,10 @@ jobs:
           # Every platform present, or no publish.
           names=$(gh api "repos/$REPO/releases/$id/assets?per_page=100" --jq '.[].name')
           missing=0
-          for want in '_aarch64\.dmg$' '_x64\.dmg$' '_aarch64\.app\.tar\.gz$' '_x64\.app\.tar\.gz$' \
-                      '_x64-setup\.exe$' '_x64_en-US\.msi$' '_amd64\.deb$' '\.x86_64\.rpm$' \
-                      '_amd64\.AppImage$' 'linux-x64\.tar\.gz$' 'linux-arm64\.tar\.gz$' \
+          for want in '_aarch64\.dmg$' '_aarch64\.app\.tar\.gz$' \
+                      '_x64-setup\.exe$' '_x64_en-US\.msi$' \
+                      '_amd64\.deb$' '\.x86_64\.rpm$' '_amd64\.AppImage$' \
+                      'linux-x64\.tar\.gz$' 'linux-arm64\.tar\.gz$' \
                       'linux-x64\.tar\.gz\.sha256$' 'linux-arm64\.tar\.gz\.sha256$'; do
             grep -Eq "$want" <<<"$names" || { echo "missing asset: $want"; missing=1; }
           done
