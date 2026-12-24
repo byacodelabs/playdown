@@ -121,17 +121,22 @@ would never open:
 - `pair` in the `caps` of the bridge `hello`, and the `pair_*`, `device_*` and `devices` lines on
   the bridge.
 - The `sha2` dependency: `ring`, which the companion already has, does the hashing.
-- `tests/e2e-pair.mjs` and `tests/fake_bridge.py` are changed to open pairing over the
-  companion's stdin instead of the bridge.
+- `tests/e2e-pair.mjs` and `tests/fake_bridge.py`: the same ground is covered in `cargo test`
+  now, with a stand-in for Playdown on the bridge socket, so it runs in CI.
 
 Kept, on top of the one device list:
 
 - `rpc` with its list of allowed commands; `cid` and `ro` set by the companion, never taken from
-  the device. `ro` follows the device's access as it is now, not as it was at pairing.
+  the device. `ro` follows the device's access as it is now, not as it was at pairing. Only an app
+  connection (`dt`) can send `rpc`: a browser gets `not available on this connection`. While
+  Playdown is not running the answer is `Playdown is not running`, at once.
+- An `rpc_result` or `fs_change` is handed to the connection that asked, and is no longer put on
+  the line that every phone reads.
 - The heartbeat and the 45 second limit, joined with the page's own check for a computer that
-  went to sleep.
-- `workspaces` replayed to a new device, terminal output only for attached sessions, `rename`,
-  `client_gone`, and `proto: 2`.
+  went to sleep. A WebSocket ping frame counts as a sign of life too.
+- `GET /auth?dt=<token>`: 204 for a paired app, 401 for a removed one.
+- `workspaces` replayed to a new device, terminal output only for attached sessions (attach again
+  after a reconnect), `rename`, `client_gone`, and `proto: 2`.
 
 ## Trying the app against the new companion
 
