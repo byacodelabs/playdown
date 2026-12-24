@@ -519,7 +519,9 @@
     {#each c.turns as t, i (c.offset + i)}<Turn {t} idx={c.offset + i} />{/each}
   </div>
   <div id="pinClip"><div id="pinRow" class="hide" bind:this={pinRowEl}><button id="pinned" aria-label="Go to this message" bind:this={pinnedEl} onclick={goPinned}><span id="pinText" bind:this={pinTextEl}></span></button></div></div>
-  <button id="toBottom" class:hide={!toBottomShown} aria-label="Jump to latest" onclick={() => ((c.stick = true), toBottom())}>↓</button>
+  <!-- Zero-height anchor at the bottom edge of the scroll area, so the button sits just above
+       the composer instead of on top of its send button. -->
+  <div id="toBottomWrap"><button id="toBottom" class:hide={!toBottomShown} aria-label="Jump to latest" onclick={() => ((c.stick = true), toBottom())}>↓</button></div>
   <div id="pend">
     {#each c.pending as p (p.r)}<Perm {p} />{/each}
   </div>

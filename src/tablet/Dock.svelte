@@ -210,7 +210,7 @@
         {#if isChat(cur)}<span class="pl-badge">UI</span>{/if}
         <span class="md-dot {link.state}" title={link.state === "up" ? "Connected" : "Not connected"}></span>
       </div>
-      <div class="content">
+      <div class="pl-content">
         {#if isChat(cur)}
           {#key cur.id}<PhoneChat id={cur.id} />{/key}
         {:else}
@@ -497,6 +497,16 @@
     flex-direction: column;
     height: 100%;
     min-height: 0;
+  }
+  /* The open session fills what is left under the top bar. Its height must be bounded,
+     or the chat never scrolls and the composer is pushed off the bottom. */
+  .pl-content {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    overflow: hidden;
   }
   /* Session page top bar: the same Material 3 bar as the other phone pages. */
   .pl-head {
