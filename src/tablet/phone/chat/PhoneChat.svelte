@@ -9,10 +9,12 @@
   import "./phone-chat.css";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { link } from "../../../remote/link.svelte";
+  import { openUrl } from "@tauri-apps/plugin-opener";
+  import { opener } from "../../open";
   import { ChatCtx, setChatCtx } from "./ctx.svelte";
   import Turn from "./Turn.svelte";
   import Perm from "./Perm.svelte";
-  import { MAX_ATTACH, MAX_FILE, MAX_SIDE, MAX_TOTAL, MODE_ICON, PIC_TYPE, drafts, fileSize, modeInfo, svg, type Attach, type Json } from "./lib";
+  import { MAX_ATTACH, MAX_FILE, MAX_SIDE, MAX_TOTAL, MODE_ICON, PIC_TYPE, absPath, drafts, fileSize, modeInfo, shortDur, svg, type Attach, type Json } from "./lib";
 
   let { id }: { id: string } = $props();
 
@@ -68,8 +70,9 @@
   }
   c.render = render;
   function onScroll() {
-    if (nearBottom()) toBottomShown = false;
+    // As on the desktop: the button is there whenever the view is not following the bottom.
     c.stick = nearBottom();
+    toBottomShown = !c.stick;
     schedulePin();
   }
 
@@ -200,6 +203,19 @@
     if (link.online && c.id) link.send({ op: "ui_pic", id: c.id, k, n });
   }
   c.openPic = openPic;
+
+  // A link in the text opens in the phone's browser; a path opens the file in the Files tab.
+  c.openLink = (url) => {
+    openUrl(url).catch((err) => flash("Couldn't open the link: " + err));
+  };
+  c.openPath = (raw, line) => {
+    const abs = absPath(raw, meta?.cwd ?? "");
+    if (!abs) return flash(raw.startsWith("~") ? "Can't tell this computer's home folder from here: " + raw : "Not found on this computer: " + raw);
+    opener.file(abs, line, id).catch((err) => {
+      const m = String(err?.message ?? err);
+      flash(/folder/i.test(m) ? "That is a folder: " + raw : /outside|view-only/i.test(m) ? m : "Not found on this computer: " + raw);
+    });
+  };
   function onPic(ev: Json) {
     if (ev.id !== c.id || !pic || ev.k !== pic.k || ev.n !== pic.n || !PIC_TYPE.test(ev.mime)) return;
     pic.src = "data:" + ev.mime + ";base64," + ev.data;
@@ -251,7 +267,7 @@
   }
   // The pill's sheet closes once no workflow runs.
   $effect(() => {
-    if (!wfs.length && untrack(() => sheet) === "wf") closeSheet();
+    if (!bgTotal && untrack(() => sheet) === "wf") closeSheet();
   });
 
   function openModes() {
@@ -505,27 +521,44 @@
     if (pinRaf) cancelAnimationFrame(pinRaf);
   });
 
+  // The bar above the composer: what works in the background (desktop AgentsPill).
+  const bgAgents = $derived((meta?.bg ?? []).filter((r) => r.k === "agent"));
+  const bgCmds = $derived((meta?.bg ?? []).filter((r) => r.k === "cmd"));
+  const bgTotal = $derived(wfs.length + bgAgents.length + bgCmds.length);
+  const count = (n: number, what: string) => n + " " + what + (n === 1 ? "" : "s");
   const runningLabel = $derived.by(() => {
-    let n = 0;
-    wfs.forEach((w) => (n += (w.ag || []).length));
-    return (wfs.length === 1 ? "1 workflow running" : wfs.length + " workflows running") + " · " + n + " agent" + (n === 1 ? "" : "s") + " active";
+    const active = wfs.reduce((n, w) => n + (w.ag || []).length, 0);
+    return [
+      wfs.length ? count(wfs.length, "workflow") + " running (" + count(active, "agent") + ")" : "",
+      bgAgents.length ? count(bgAgents.length, "agent") + " running" : "",
+      bgCmds.length ? count(bgCmds.length, "command") + (wfs.length || bgAgents.length ? "" : " in background") : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
   });
+  const spinning = $derived(wfs.length > 0 || bgAgents.length > 0);
+  function jumpBg(id: string) {
+    closeSheet();
+    jumpTo(scroller?.querySelector("#" + CSS.escape("tool-" + id)) ?? null);
+  }
   const modeSub = $derived(meta ? modeInfo(meta, meta.mode)[1] : "");
 </script>
 
 <div id="viewChat" class="pdc">
   <div id="chatScroll" bind:this={scroller} onscroll={onScroll}>
     {#if !c.seen || !c.turns.length}<div id="chatEmpty">{c.seen ? "Say something to Claude to begin." : "Loading…"}</div>{/if}
-    {#each c.turns as t, i (c.offset + i)}<Turn {t} idx={c.offset + i} />{/each}
+    {#each c.turns as t, i (c.offset + i)}<Turn {t} idx={c.offset + i} prev={c.turns[i - 1]} />{/each}
   </div>
   <div id="pinClip"><div id="pinRow" class="hide" bind:this={pinRowEl}><button id="pinned" aria-label="Go to this message" bind:this={pinnedEl} onclick={goPinned}><span id="pinText" bind:this={pinTextEl}></span></button></div></div>
-  <button id="toBottom" class:hide={!toBottomShown} aria-label="Jump to latest" onclick={() => ((c.stick = true), toBottom())}>↓</button>
+  <!-- Zero-height anchor at the bottom edge of the scroll area, so the button sits just above
+       the composer instead of on top of its send button. -->
+  <div id="toBottomWrap"><button id="toBottom" class:hide={!toBottomShown} title="Jump to the latest message and follow new output" onclick={() => ((c.stick = true), toBottom())}>{@html svg("down")}<span>Latest</span></button></div>
   <div id="pend">
     {#each c.pending as p (p.r)}<Perm {p} />{/each}
   </div>
   <div id="cerr" class:hide={!meta?.err}>{meta?.err ?? ""}</div>
-  <div id="wfpill" class:hide={!wfs.length}>
-    {#if wfs.length}<button onclick={() => openSheet("wf")}><span class="spin"></span><span>{runningLabel}</span></button>{/if}
+  <div id="wfpill" class:hide={!bgTotal}>
+    {#if bgTotal}<button onclick={() => openSheet("wf")}>{#if spinning}<span class="spin"></span>{:else}<span class="dot done"></span>{/if}<span>{runningLabel}</span></button>{/if}
   </div>
   <div id="cbar"><span class="st" id="cst">{flashMsg ?? status}</span></div>
   <div id="composer" class:bypass={meta?.mode === "bypassPermissions"} style:display={viewOnly ? "none" : "block"}>
@@ -577,7 +610,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div id="sheetShade" class:hide={!sheet} onclick={closeSheet}></div>
   <div id="sheet" class:hide={!sheet} bind:this={sheetEl}>
-    <div class="sh-head"><b id="sheetTitle">{sheet === "mode" ? "Mode" : sheet === "model" ? "Model" : sheet === "wf" ? "Running agents" : ""}</b><button id="sheetClose" onclick={closeSheet}>Done</button></div>
+    <div class="sh-head"><b id="sheetTitle">{sheet === "mode" ? "Mode" : sheet === "model" ? "Model" : sheet === "wf" ? "Running in the background" : ""}</b><button id="sheetClose" onclick={closeSheet}>Done</button></div>
     <div id="sheetBody">
       {#if sheet === "mode" && meta}
         {#each meta.modes ?? [] as mo}
@@ -613,6 +646,8 @@
           {#if !w.ag.length}<div class="wsh-ag">Between agents…</div>{/if}
           {#each w.ag as a}<button class="wsh-ag" onclick={() => jumpWf(w.id)}><span class="spin"></span><div><b>{a[0]}</b><small>{a[1]}</small></div></button>{/each}
         {/each}
+        {#each bgAgents as r}<button class="wsh-ag" onclick={() => jumpBg(r.id)}><span class="spin"></span><div><b>{r.nm}</b><small>{[r.ty && r.ty !== "general-purpose" ? r.ty : "", r.ln].filter(Boolean).join(" · ")}</small></div><span class="wsh-t">{shortDur(r.el ?? 0)}</span></button>{/each}
+        {#each bgCmds as r}<button class="wsh-ag" onclick={() => jumpBg(r.id)}><span class="dot done"></span><div><b>{r.nm}</b><small>command</small></div><span class="wsh-t">{shortDur(r.el ?? 0)}</span></button>{/each}
       {/if}
     </div>
   </div>

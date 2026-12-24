@@ -197,6 +197,7 @@ function simpleTurn(t: Turn, cwd: string, sid: string): Json {
     out.rows = t.rows.map((r) => simpleRow(r, cwd, 0)).filter(Boolean);
   }
   if (t.done && t.result?.durationMs && !lr) out.ms = t.result.durationMs;
+  if (t.done && t.result?.durationMs && t.result.costUsd && !lr) out.cost = t.result.costUsd;
   return out;
 }
 

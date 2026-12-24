@@ -3,7 +3,7 @@
   // one line (tap for all of them), the latest agents, and a summary line.
   import Agent from "./Agent.svelte";
   import { chatCtx } from "./ctx.svelte";
-  import { CHEV, fmtTok, ringClass, timedText, type Json } from "./lib";
+  import { CHEV, fmtTok, ringClass, shortDur, timedText, type Json } from "./lib";
 
   let { t, key }: { t: Json; key: string } = $props();
   const c = chatCtx();
@@ -60,6 +60,18 @@
     return bits.join(" · ");
   });
 
+  // Header note (desktop: "12 agents · 1h 2m · 240k tokens").
+  const note = $derived.by(() => {
+    const bits: string[] = [];
+    if (ag.length + (w.more ?? 0)) bits.push(count(ag.length + (w.more ?? 0)));
+    const t0 = running ? c.started("w:" + t.id, w.el) : 0;
+    const ms = t0 ? Math.max(0, c.now - t0) : (w.ms ?? 0);
+    if (ms >= 1000) bits.push(shortDur(ms));
+    if (w.tk) bits.push(fmtTok(w.tk) + " tokens");
+    return bits.join(" · ");
+  });
+  const count = (n: number) => n + " agent" + (n === 1 ? "" : "s");
+
   function flipAndRender(k: string, now: boolean) {
     c.flip(k, now);
     c.render(true);
@@ -68,7 +80,7 @@
 
 <div class={"tool wf" + (w.st === "failed" ? " err" : "")} id={"wf-" + t.id}>
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="th" onclick={() => flipAndRender(key, open)}><span class={ringClass(running ? "run" : w.st === "failed" ? "err" : w.st === "completed" ? "ok" : "")}></span><span class="vb">Workflow</span><span class="dt">{[w.nm, w.tid].filter(Boolean).join(" · ") || "starting…"}</span><span class="ch">{open ? "▾" : "▸"}</span></div>
+  <div class="th" onclick={() => flipAndRender(key, open)}><span class={ringClass(running ? "run" : w.st === "failed" ? "err" : w.st === "completed" ? "ok" : "")}></span><span class="vb">Workflow</span><span class="dt">{[w.nm, w.tid].filter(Boolean).join(" · ") || "starting…"}</span>{#if note}<span class="wn">{note}</span>{/if}<span class="ch">{open ? "▾" : "▸"}</span></div>
   {#if open}
     {#if doing}<div class="wdo">{doing}</div>{/if}
     {#if ph.length}

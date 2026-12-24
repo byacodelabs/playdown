@@ -30,6 +30,8 @@ strip = true
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-barcode-scanner = "2"
+# Opens a link in the phone's browser (an Android intent). A window.open would load the page in the app's own WebView.
+tauri-plugin-opener = "2"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"

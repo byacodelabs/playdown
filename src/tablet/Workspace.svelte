@@ -11,6 +11,8 @@
   import PromptModal from "../lib/components/PromptModal.svelte";
   import Dock from "./Dock.svelte";
   import { pushLayer } from "./nav";
+  import { opener } from "./open";
+  import { isDir } from "../lib/tauri/fs";
   import { pullRefresh } from "./pull";
   import { untrack, onMount, onDestroy } from "svelte";
   import { listen } from "@tauri-apps/api/event";
@@ -51,14 +53,39 @@
     if (project.session) untrack(() => (ptab = "sessions"));
   });
   let fileOpen = $state(false);
+  // A file opened from a chat: Back returns to that chat, not to the file tree.
+  let returnTo = $state<string | undefined>();
   function openEditor() {
     if (fileOpen) return;
     fileOpen = true;
-    pushLayer(() => (fileOpen = false));
+    pushLayer(() => {
+      fileOpen = false;
+      if (returnTo) ptab = "sessions";
+    });
   }
   function closeEditor() {
     history.back();
   }
+  // A path tapped in a chat: show the file (on a phone, full screen in the Files tab).
+  $effect(() => {
+    opener.file = async (path, line, from) => {
+      if (await isDir(path)) throw new Error("That is a folder");
+      // Read it first, so a missing file is reported before the screen changes.
+      await groups.openFile(path);
+      if (phone) {
+        returnTo = from;
+        ptab = "files";
+        openEditor();
+      }
+      // The editor is on screen now: show the line.
+      await groups.openFileAt(path, line);
+    };
+    return () => {
+      opener.file = async () => {
+        throw new Error("No folder is open");
+      };
+    };
+  });
   // A file picked in the tree opens full screen.
   let seenTab: unknown = null;
   $effect(() => {
@@ -241,7 +268,7 @@
     {/if}
     <div class="p-body">
       {#if ptab === "sessions"}
-        <Dock ws={project.ws} focus={project.session} phone bind:opened={sessionOpen} />
+        <Dock ws={project.ws} focus={returnTo ?? project.session} onFocused={() => (returnTo = undefined)} phone bind:opened={sessionOpen} />
       {:else if ptab === "files"}
         {#if fileOpen}
           <div class="md-topbar p-fhead">
