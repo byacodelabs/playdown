@@ -326,6 +326,7 @@
   color: var(--c-muted); font: 12px ui-monospace, Menlo, monospace; min-width: 0; flex: 1;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.pdc .th .wn { color: var(--c-faint); font-size: 12px; flex-shrink: 0; white-space: nowrap; }
 .pdc .th .ch { color: var(--c-faint); font-size: 12px; flex-shrink: 0; }
 .pdc .tb { padding: 0 10px 8px; }
 .pdc .tb .blk:last-child { margin-bottom: 0; }
