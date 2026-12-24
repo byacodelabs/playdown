@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { groups } from "../stores/groups.svelte";
+  import { AGENT_SETUP_PATH } from "../fileKind";
   import { settings } from "../stores/settings.svelte";
   import { workspace } from "../stores/workspace.svelte";
   import { terminal } from "../stores/terminal.svelte";
@@ -82,7 +83,8 @@
 
   let { onOpenSettings }: { onOpenSettings: () => void } = $props();
 
-  const tab = $derived(groups.activeTab);
+  // The Agent setup table is a tab without a file: no path, no word count.
+  const tab = $derived(groups.activeTab?.path === AGENT_SETUP_PATH ? null : groups.activeTab);
   // A diff tab's path is an internal "diff://a\u001fb" key: show its name.
   const relPath = $derived(!tab ? "" : /^(diff|gitdiff):\/\//.test(tab.path) ? tab.name : workspace.relativeOf(tab.path));
 

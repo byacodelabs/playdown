@@ -14,7 +14,7 @@ import { readFileStamped, adoptStamp, forgetStamps, writeFile, SaveConflict } fr
 import { message } from "@tauri-apps/plugin-dialog";
 import type { Heading } from "../markdown/render";
 import type { Annotation } from "./annotations.svelte";
-import { fileKind, hasPreview, isImage } from "../fileKind";
+import { AGENT_SETUP_PATH, fileKind, hasPreview, isImage } from "../fileKind";
 import { ui } from "./ui.svelte";
 import { settings } from "./settings.svelte";
 
@@ -324,6 +324,20 @@ class GroupsStore {
   /** Open a diff of a file against its committed HEAD version. */
   openGitDiff(path: string) {
     this.openVirtual(`gitdiff://${path}`, `${baseName(path)} (HEAD)`);
+  }
+
+  /** Open the Agent setup table, or bring it to the front wherever it
+   *  already is: one is enough. */
+  openAgentSetup() {
+    for (const g of this.groups) {
+      const at = g.tabs.findIndex((t) => t.path === AGENT_SETUP_PATH);
+      if (at >= 0) {
+        this.activeGroupId = g.id;
+        g.activeIndex = at;
+        return;
+      }
+    }
+    this.openVirtual(AGENT_SETUP_PATH, "Agent setup");
   }
 
   /** A tab whose path isn't a real file — no document buffer behind it.

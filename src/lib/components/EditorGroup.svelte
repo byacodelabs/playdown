@@ -137,6 +137,11 @@
           {#key settings.theme}
             <DiffPane path={activeTab.path} />
           {/key}
+        {:else if kind === "agents"}
+          <!-- Loaded only when the tab is opened. -->
+          {#await import("../agentcfg/AgentSetupPane.svelte") then { default: AgentSetupPane }}
+            <AgentSetupPane />
+          {/await}
         {:else if group.viewMode === "edit" || !previewable}
           <!-- Only markdown and (local, macOS) HTML have a preview. -->
           <EditorPane path={activeTab.path} groupId={group.id} {kind} />

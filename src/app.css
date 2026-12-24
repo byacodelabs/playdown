@@ -3590,6 +3590,13 @@ select.setting-input {
 .side-shell.panel-right .rail-btn.on::before {
   right: -4px;
 }
+/* Sets a rail button that opens a tab apart from the panel toggles. */
+.rail-sep {
+  width: 18px;
+  height: 1px;
+  margin: 3px 0;
+  background: var(--border);
+}
 .side-stack {
   flex: 1;
   min-width: 0;
