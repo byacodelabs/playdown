@@ -174,6 +174,8 @@ pub fn run() {
     let b = tauri::Builder::default();
     #[cfg(mobile)]
     let b = b.plugin(tauri_plugin_barcode_scanner::init());
+    #[cfg(mobile)]
+    let b = b.plugin(tauri_plugin_opener::init());
     b.setup(|app| {
         let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
         let prefs_path = dir.join("prefs.json");

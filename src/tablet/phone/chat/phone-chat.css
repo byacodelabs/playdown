@@ -252,10 +252,12 @@
 .pdc #chatEmpty { color: var(--c-faint); font-size: 14px; text-align: center; padding: 40px 20px; }
 .pdc #toBottomWrap { position: relative; height: 0; flex-shrink: 0; z-index: 3; }
 .pdc #toBottom {
-  position: absolute; right: 14px; bottom: 10px; z-index: 3; width: 38px; height: 38px;
-  border-radius: 50%; border: 1px solid var(--c-border); background: var(--c-soft); color: var(--c-text);
-  font-size: 18px; line-height: 1; box-shadow: 0 3px 10px var(--c-shadow2);
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: 10px; z-index: 3;
+  display: flex; align-items: center; gap: 5px; height: 32px; padding: 0 14px 0 11px;
+  border-radius: 16px; border: 1px solid var(--c-border); background: var(--c-soft); color: var(--c-text);
+  font: 500 13px/1 inherit; font-family: inherit; box-shadow: 0 3px 10px var(--c-shadow2); white-space: nowrap;
 }
+.pdc #toBottom svg { width: 14px; height: 14px; }
 .pdc .turn { margin-bottom: 14px; }
 .pdc .ubub {
   margin-left: auto; max-width: 88%; width: -webkit-fit-content; width: fit-content;
@@ -400,6 +402,17 @@
 .pdc .wsh-ag small { display: block; color: var(--c-muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pdc .note.error { background: var(--c-err-bg); border-color: var(--c-err-border); color: var(--c-err-text); }
 .pdc .tmeta { color: var(--c-faint); font-size: 11.5px; margin: -2px 0 6px; }
+.pdc .wsh-ag .wsh-t { flex: none; margin: 2px 0 0 8px; color: var(--c-faint); font-size: 12px; }
+/* When you sent a message: small and quiet under the bubble, with a copy button. */
+.pdc .utime { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin: -9px 2px 8px 0; color: var(--c-faint); font-size: 11.5px; }
+.pdc .utime .cpy { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; margin: -4px 0; padding: 0; border: none; border-radius: 8px; background: none; color: var(--c-faint); }
+.pdc .utime .cpy svg { width: 15px; height: 15px; }
+.pdc .utime .cpy.on { color: var(--c-ok); }
+.pdc .div.day { margin-top: 18px; }
+/* A web link or a path in the text: tap to open. */
+.pdc .md .lk { color: var(--c-accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--c-accent) 45%, transparent); text-underline-offset: 2px; cursor: pointer; overflow-wrap: anywhere; }
+.pdc .md button.lk { display: inline; padding: 0; border: none; background: none; font: inherit; text-align: inherit; }
+.pdc .md code.lk { text-decoration: none; border-bottom: 1px dotted var(--c-accent); }
 
 .pdc #pend { flex-shrink: 0; max-height: 52%; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .pdc .perm {

@@ -49,6 +49,9 @@ export class ChatCtx {
   flash: (msg: string) => void = () => {};
   openPic: (k: string, n: number, thumb: string) => void = () => {};
   redrawPending: () => void = () => {};
+  /** A link or a path tapped in the text of a message. */
+  openLink: (url: string) => void = () => {};
+  openPath: (raw: string, line?: number) => void = () => {};
 
   get viewOnly() {
     return link.viewOnly;

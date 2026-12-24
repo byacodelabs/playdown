@@ -23,10 +23,11 @@
     ws,
     phone = false,
     opened = $bindable(false),
+    onFocused,
     focus = undefined,
     full = false,
     onHide = undefined,
-  }: { ws?: string; phone?: boolean; opened?: boolean; focus?: string; full?: boolean; onHide?: () => void } = $props();
+  }: { ws?: string; phone?: boolean; opened?: boolean; focus?: string; full?: boolean; onHide?: () => void; onFocused?: () => void } = $props();
 
   interface Sess {
     id: string;
@@ -97,6 +98,7 @@
     if (!focus || focus === focused || !mine.some((s) => s.id === focus)) return;
     focused = focus;
     untrack(() => (phone ? openSession(focus) : (current = focus)));
+    onFocused?.();
   });
   // A session that disappears while open (closed on the computer) ends the view.
   $effect(() => {

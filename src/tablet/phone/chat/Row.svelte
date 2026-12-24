@@ -32,7 +32,7 @@
 {:else if r.t === "tool" && r.n === "Workflow" && r.wf}
   <Workflow t={r} key={k} />
 {:else if r.t === "tool"}
-  <div class={"tool" + (r.s === "err" ? " err" : "")}>
+  <div class={"tool" + (r.s === "err" ? " err" : "")} id={r.id ? "tool-" + r.id : undefined}>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="th" onclick={hasBody ? toggle : undefined}><span class={r.s === "run" ? "spin" : "dot " + (r.s === "err" ? "blocked" : "done")}></span><span class="vb">{r.v || r.n}</span>{#if r.d}<span class="dt">{r.d}</span>{/if}{#if hasBody}<span class="ch">{open ? "▾" : "▸"}</span>{/if}</div>
     {#if hasBody && open}

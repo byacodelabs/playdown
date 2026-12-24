@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Playdown mobile: core + QR scanner (all network I/O goes through our own Rust commands)","local":true,"windows":["main"],"permissions":["core:default","barcode-scanner:default"],"platforms":["android","iOS"]}}
+{"default":{"identifier":"default","description":"Playdown mobile: core + QR scanner + opening links in the browser (all network I/O goes through our own Rust commands)","local":true,"windows":["main"],"permissions":["core:default","barcode-scanner:default","opener:default"],"platforms":["android","iOS"]}}

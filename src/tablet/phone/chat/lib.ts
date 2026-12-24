@@ -23,6 +23,8 @@ export interface Meta {
   modes?: [string, string, string, boolean][];
   ultraOk?: boolean;
   wfs?: { id: string; nm: string; ag: [string, string][] }[];
+  /** Agents and commands running in the background: id of their card, kind, name, type, step, ms so far. */
+  bg?: { id: string; k: "agent" | "cmd"; nm: string; ty?: string; ln?: string; el?: number }[];
 }
 
 export interface Pending {
@@ -47,6 +49,10 @@ export interface Turn {
   c?: string;
   div?: string | null;
   ms?: number;
+  /** When you sent it / when Claude finished (ms since 1970), and the session's cost then. */
+  ts?: number;
+  te?: number;
+  cost?: number;
   rows?: Json[];
 }
 
@@ -114,6 +120,9 @@ export const CI: Record<string, string> = {
   plan: '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 1.6-1.8M4 12l1 1 1.6-1.8M4 18l1 1 1.6-1.8"/>',
   bolt: '<path d="M13 3L5 13h6l-1 8 8-10h-6z"/>',
   warn: '<path d="M12 4L2.5 20h19z"/><path d="M12 10v4.5M12 17.2v.1"/>',
+  copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6A2 2 0 0 0 13.5 4H6A2 2 0 0 0 4 6v7.5A2 2 0 0 0 6 15.5h2.5"/>',
+  check: '<path d="M5 12.5 10 17.5 19 7"/>',
+  down: '<path d="M12 5v14M6 13l6 6 6-6"/>',
 };
 export const MODE_ICON: Record<string, string> = { default: "shield", acceptEdits: "edit", plan: "plan", auto: "bolt", bypassPermissions: "warn" };
 /** The whole `<svg>` of an icon, for `{@html}` (page.html `svg()`). */
@@ -129,7 +138,6 @@ export function modeInfo(meta: Meta | null, v: string | undefined): [string | un
 }
 
 // ---- Markdown-lite: fenced code, headings, lists, pipe tables, `code`, **bold** ----
-export type Inline = { k: "t" | "code" | "b"; s: string };
 export type Block =
   | { k: "p"; text: string }
   | { k: "code"; text: string }
@@ -137,17 +145,83 @@ export type Block =
   | { k: "list"; ord: boolean; items: string[] }
   | { k: "h"; text: string };
 
-/** split() puts the matches at the odd places: only those are code or bold,
+/** A web link or a path in text. `s` is what shows; `url` / `path` what a tap opens. */
+export type Inline =
+  | { k: "t"; s: string }
+  | { k: "code"; s: string; path?: PathRef }
+  | { k: "b"; s: string }
+  | { k: "url"; s: string; url: string };
+
+export interface PathRef {
+  raw: string;
+  line?: number;
+}
+
+/** A path in a code span: absolute, `~`, `./`, with a folder part, or a bare file name
+ *  with an extension (the same rule as the desktop chat). Whether it exists is found out on tap. */
+export function pathOf(text: string): PathRef | null {
+  let t = text.trim().replace(/^[("'`<[]+/, "").replace(/[.,;:!?)\]}>'"`]+$/, "");
+  if (/^https?:\/\//i.test(t)) return null;
+  if (/^file:\/\//i.test(t)) {
+    try {
+      t = decodeURIComponent(t.replace(/^file:\/\//i, ""));
+    } catch {
+      return null;
+    }
+  }
+  // "src/a.ts:12:3" and "a.md#L5" point at a place inside the file.
+  const at = /(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/.exec(t);
+  if (at) t = t.slice(0, at.index);
+  if (!t || t.length > 1000 || /[\n*?|<>"]/.test(t) || t.startsWith("//")) return null;
+  const line = Number(at?.[1] ?? at?.[2]) || undefined;
+  if (/^(~|[A-Za-z]:)?[\\/]/.test(t) || t === "~" || /^[A-Za-z]:[\\/]/.test(t)) return { raw: t, line };
+  if (/[\\/]/.test(t)) return /^[\w.@~$-]/.test(t) && !/\s/.test(t) ? { raw: t, line } : null;
+  return /^[\w.@-]+\.[A-Za-z0-9]{1,8}$/.test(t) ? { raw: t, line } : null;
+}
+
+/** Where a path in the chat points, on the computer: made absolute against the session's
+ *  folder. `~` cannot be told from here. */
+export function absPath(raw: string, cwd: string): string | null {
+  if (raw === "~" || raw.startsWith("~/") || raw.startsWith("~\\")) return null;
+  const win = /^[A-Za-z]:[\\/]/.test(raw) || (!!cwd && /^[A-Za-z]:[\\/]/.test(cwd));
+  const sep = win ? "\\" : "/";
+  const abs = /^([\\/]|[A-Za-z]:[\\/])/.test(raw);
+  if (!abs && !cwd) return null;
+  const parts = (abs ? raw : cwd + sep + raw).split(/[\\/]/);
+  const out: string[] = [];
+  for (const x of parts.slice(1)) {
+    if (x === "..") out.pop();
+    else if (x && x !== ".") out.push(x);
+  }
+  return parts[0] + sep + out.join(sep);
+}
+
+/** split() puts the matches at the odd places: only those are code, bold or a link,
  *  so a lone ` or ** in plain text stays as typed. */
+const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|https?:\/\/[^\s<>"`]+)/;
 export function inline(s: string): Inline[] {
   const out: Inline[] = [];
   String(s)
-    .split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/)
+    .split(INLINE)
     .forEach((p, i) => {
       if (!p) return;
-      if (i % 2 === 0) out.push({ k: "t", s: p });
-      else if (p.charAt(0) === "`") out.push({ k: "code", s: p.slice(1, -1) });
-      else out.push({ k: "b", s: p.slice(2, -2) });
+      if (i % 2 === 0) return void out.push({ k: "t", s: p });
+      const c = p.charAt(0);
+      if (c === "`") {
+        const body = p.slice(1, -1);
+        const path = pathOf(body);
+        out.push(path ? { k: "code", s: body, path } : { k: "code", s: body });
+      } else if (c === "*") out.push({ k: "b", s: p.slice(2, -2) });
+      else if (c === "[") {
+        const m = /^\[([^\]]+)\]\((.+)\)$/.exec(p);
+        out.push(m ? { k: "url", s: m[1], url: m[2] } : { k: "t", s: p });
+      } else {
+        // A sentence's own punctuation is not part of the address.
+        const tail = /[.,;:!?)\]}'"]+$/.exec(p)?.[0] ?? "";
+        const url = tail ? p.slice(0, -tail.length) : p;
+        out.push({ k: "url", s: url, url });
+        if (tail) out.push({ k: "t", s: tail });
+      }
     });
   return out;
 }
