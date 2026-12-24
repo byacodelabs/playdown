@@ -50,9 +50,9 @@ Client → Playdown:
 
 | op | fields | effect |
 |---|---|---|
-| `ui_attach` | `id` | start watching; replies with a full `ui` event, then updates follow. Counted per companion, so Playdown builds updates only while someone watches. |
+| `ui_attach` | `id`, `v`?, `have`? | start watching; replies with a full `ui` event, then updates follow. Counted per companion, so Playdown builds updates only while someone watches. With `v: 2` and `have` (`[[ix, h], …]`, the turns the device already holds) the reply leaves out what it has: see [Chat sync v2](#chat-sync-v2). |
 | `ui_detach` | `id` | stop watching |
-| `ui_send` | `id`, `text`, `files`? | send a message (text ≤ 64 KB). Dropped while the session is working (`meta.busy` or `meta.starting`), like the desktop composer: hold the send button until it is idle. `files` is up to 6 `{ name, mime, data (b64) }` (each ≤ 8 MB of base64, the whole request ≤ 16 MB). Images (`jpeg`, `png`, `gif`, `webp`) go to Claude as images; any other file is saved in a private folder on the computer (`~/.playdown/uploads`, owner-only, one folder per file, removed after 3 days) and its path is added to the message. |
+| `ui_send` | `id`, `text`, `files`?, `cid`? | send a message (text ≤ 64 KB). `cid` (1 to 64 of `A-Z a-z 0-9 . _ : -`, made by the device, one per message; a UUID fits) is kept on the turn the message becomes, answered with `ui_ack` when the message is not sent, and a second `ui_send` with a `cid` already sent is ignored ([Chat sync v2](#chat-sync-v2)). Dropped while the session is working (`meta.busy` or `meta.starting`), like the desktop composer: hold the send button until it is idle. `files` is up to 6 `{ name, mime, data (b64) }` (each ≤ 8 MB of base64, the whole request ≤ 16 MB). Images (`jpeg`, `png`, `gif`, `webp`) go to Claude as images; any other file is saved in a private folder on the computer (`~/.playdown/uploads`, owner-only, one folder per file, removed after 3 days) and its path is added to the message. |
 | `ui_allow` | `id`, `req`, `always`?, `mode`?, `answers`? | allow the pending request `req`. `always` = "don't ask again" (when offered); `mode` = a permission mode to switch to (plan approval); `answers` = `{ question: answer }` for a question card |
 | `ui_deny` | `id`, `req`, `message`? | refuse it, with optional feedback for Claude |
 | `ui_interrupt` | `id` | stop the current turn |
@@ -63,20 +63,23 @@ Client → Playdown:
 | `ui_history` | - | list past Claude sessions of the folder Playdown has open; answered with a `ui_history` event |
 | `ui_pic` | `id`, `k`, `n` | send the full picture `n` of the turn with key `k` (a thumbnail in the chat is only ~144 px). Answered with a `ui_pic` event to companions watching `id`; never cached. Read-only. |
 | `ui_steps` | `id`, `tool`, `agent` | every step of one agent of a workflow (`tool` is the workflow row's `id`, `agent` an agent's `aid`). Answered with a `ui_steps` event to companions watching `id`. Read-only. |
+| `ui_page` | `id`, `before`, `n`?, `have`? | older turns: up to `n` (default 50, at most 100) turns just before index `before` (a whole number ≥ 0; without one the request is ignored), from the whole chat. Answered with a `ui_page` event to companions watching `id`. Read-only. See [Chat sync v2](#chat-sync-v2). |
 
 Playdown → client:
 
 `{ "ev": "ui", "id", "meta", "pending", "offset", "from", "turns" }`. `turns`
 replaces the client's turns from index `from` on (`from: 0` is the whole
 conversation), so streaming sends only the turn that changed. `offset` is how
-many older turns Playdown left out (only the latest 40 are kept). `meta` and
+many older turns Playdown left out (only the latest 50 are kept). `n` (turns in
+the whole chat) and `win` (`[[ix, h], …]` for the 50) come with every `ui`
+event; see [Chat sync v2](#chat-sync-v2). `meta` and
 `pending` are always whole. `cmds`, the slash commands for the "/" list
 (`[name, hint]`, no leading "/"), comes only with the whole conversation and
 when the list changes: keep the last one.
 
-- `meta`: `st` (status), `busy`, `starting`, `mode`, `model`, `modelName`, `effort`, `ultra`, `tok`, `cost`, `cwd`, `err`, and the choices to offer: `models` (`{v,t,s,e}`), `levels` (`[value,label]`), `modes` (`[value,label,hint,danger]`), `ultraOk`; `wfs`: running workflows `{ id (the workflow row), nm, ag: [[agent label, what it is doing]] }`; `bg`: agents and commands in the background `{ id (their tool row), k ("agent"|"cmd"), nm, ty (agent type), ln (what it is doing), el (running for, ms, in steps of 5 s) }`. `busy` is the turn itself; `st` is also `working` while only background agents or workflows run.
+- `meta`: `st` (status), `busy`, `starting`, `mode`, `model`, `modelName`, `effort`, `ultra`, `tok`, `cost`, `cwd`, `err`, `sid` (the Claude session id, once known), and the choices to offer: `models` (`{v,t,s,e}`), `levels` (`[value,label]`), `modes` (`[value,label,hint,danger]`), `ultraOk`; `wfs`: running workflows `{ id (the workflow row), nm, ag: [[agent label, what it is doing]] }`; `bg`: agents and commands in the background `{ id (their tool row), k ("agent"|"cmd"), nm, ty (agent type), ln (what it is doing), el (running for, ms, in steps of 5 s) }`. `busy` is the turn itself; `st` is also `working` while only background agents or workflows run.
 - `pending`: waiting requests, each `{ r, n }` plus `v`/`d` (verb, detail), `cmd`, `diff` (`[sign, text]` lines), `always` (label), or `q` (questions `{q,h,m,o:[{l,d}]}`), or `plan`.
-- a turn: `{ k, d (done), ts? (when the message was sent, ms since the epoch), te? (when the newest reply line was written, ms), u? (user text), i? (image count), ims? (a ~144 px JPEG data URL per image, `""` until ready), fl? (names of files the phone attached), c? (command), div? (a divider label instead of rows), ms?, rows }`. A row is `{t:"text",x}`, `{t:"think",on,ms}`, `{t:"note",l,x}`, `{t:"compact"}` or `{t:"tool",n,v,d,s ("run"|"ok"|"err")}` with any of `cmd`, `out`, `diff`, `todos`, `plan`, `res`, `bg`, `kids` (a subagent's own rows, nested). `{t:"tl",w,n,ok,e}` is a background task that ended, as one line (`w`: Workflow, Command, Agent or Task; `n`: its name; `e`: finished, completed, failed, "Exit code N" …).
+- a turn: `{ k, ix, h, d (done), ts? (when the message was sent, ms since the epoch), te? (when the newest reply line was written, ms), u? (user text), i? (image count), ims? (a ~144 px JPEG data URL per image, `""` until ready), fl? (names of files the phone attached), c? (command), cid? (the device's id for the message, from `ui_send`), div? (a divider label instead of rows), ms?, rows }`. A row is `{t:"text",x}`, `{t:"think",on,ms}`, `{t:"note",l,x}`, `{t:"compact"}` or `{t:"tool",n,v,d,s ("run"|"ok"|"err")}` with any of `cmd`, `out`, `diff`, `todos`, `plan`, `res`, `bg`, `kids` (a subagent's own rows, nested). `{t:"tl",w,n,ok,e}` is a background task that ended, as one line (`w`: Workflow, Command, Agent or Task; `n`: its name; `e`: finished, completed, failed, "Exit code N" …).
 - a tool row with a background task has `id`. An `Agent` row always has it, and also `now` (what it is doing, while it runs) and `ms` (how long it took); one in the background may have `s: "off"` (stopped, or no result known).
 - a `Workflow` tool row also has `id` and `wf`: `{ st (running|completed|failed|stopped|unknown), nm, tid (task id), ph: [[title, done|now|todo|skipped|failed|stopped]], cur (index of the current phase, -1 none), nx (next phase), more (older agents left out), ag, tk (tokens), tu (tool uses), ms, el }`. Each agent: `{ aid, l (label), ty (agent type), s (run|ok|err|stop), ln (what it is doing, or how it ended), st (its latest steps, at most 3), tc (tool calls), tk, ms, el }`. `el` (how long it has been running, ms, in steps of 5 s: the phone has its own clock) is set only while it runs; `ms` once it ended.
 
@@ -84,9 +87,76 @@ when the list changes: keep the last one.
 
 `ui_steps` event: `{ "ev": "ui_steps", id, tool, agent, count, steps: [text] }` (the newest 400 at most, oldest first).
 
+`ui_page` event: `{ "ev": "ui_page", id, before, from, n, turns }` (see below).
+
+`ui_ack` event: `{ "ev": "ui_ack", id, cid, ok: false, why }` (see below).
+
 `ui_history` event (to every companion with the capability): `{ "ev": "ui_history", cwd, sessions: [{ id, t (title), p (last prompt), m (modified, seconds), sz (bytes), rid (the open chat row for it, or null) }] }`, newest first, at most 60.
 
 All of it is text a model wrote: render it as text, never as HTML.
+
+### Chat sync v2
+
+So a device can keep its own copy of a chat, open it at once, load older turns
+while scrolling up, and show a sent message straight away. All of it is added
+on top of the above: a device that does not use it sees the same events as
+before, plus fields it can ignore.
+
+**Turn identity.** Every turn has `ix`, its place in the whole chat (0 = the
+first turn; the window's turns are `offset` … `offset + 49`), and `h`, a hash of
+the turn: 32-bit FNV-1a over the UTF-16 code units of the turn's JSON without
+`ix` and `h`, in base 36. Devices only compare `h`, they never compute it. A
+turn that does not change keeps its `h` while Playdown runs; after a restart
+its `k` is new, so `h` changes and the device gets the turn again. Every `ui` event has `n`
+(turns in the whole chat) and `win` (`[[ix, h], …]` for every turn Playdown
+holds, at most 50): a device checks its copy against `win` and asks again with
+`ui_attach` when a turn is missing or different. `meta.sid` is the Claude
+session id once known: key a stored copy by computer and `sid` (the chat's `id`
+changes when Playdown restarts), by computer and `id` until then.
+
+**Attach with what the device has.** `{ "op": "ui_attach", "id", "v": 2, "have": [[ix, h], …] }`
+(at most 50 pairs, the device's newest turns; more are not read). The reply is
+the usual `ui` event with `n`, `win`, `meta`, `pending` and `cmds`, but `turns`
+starts at the first turn of the window that is not in `have` with the same `h`
+(and `from` says where that is). Usually the device lacks only the newest
+turns, and then `turns` is just those. It is not only the missing ones one by
+one: the companion hands the reply to every device watching that chat, and an
+older one applies it as "replace from `from` on", so it is a valid update for
+them too. A v2 device puts each turn at its `ix` and ignores `from`. Without
+`v: 2` and `have` the reply is the whole window, as before.
+
+**Older turns.** `{ "op": "ui_page", "id", "before": <ix>, "n": 50, "have": [[ix, h], …] }`
+asks for the turns just before `before`. The answer goes to every companion
+watching the chat:
+`{ "ev": "ui_page", "id", "before", "from", "n": <turns in the chat>, "turns": [...] }`.
+`turns` (oldest first, each with `ix` and `h`) holds at most 100, leaves out
+turns that are in `have` with the same `h`, and stops early when it gets past
+about 2 MB of JSON. `from` is the lowest index the page covers: ask for
+`before: from` next. `before: 0` (or `from: 0`) means the top of the chat was
+reached. Read-only, so view-only devices may ask.
+
+**Send with an id, and an answer.** A `ui_send` with `cid` puts the `cid` on
+the user turn it becomes (`cid` on the turn): that turn arriving IS the
+confirmation. When the message is not sent, the device's companion gets
+`{ "ev": "ui_ack", "id", "cid", "ok": false, "why" }`, `why` being `busy` (a turn
+is running), `starting` (Claude is starting), `empty` (nothing left to send,
+for example when every attached file failed to save) or `gone` (no such chat;
+Playdown itself answers this one, only to the companion that sent it). Others
+go to every companion watching the chat. Playdown remembers the newest 200
+`cid`s it sent per chat and ignores a `ui_send` with one of them (a retry after
+a lost connection never sends twice); a message that was not sent is
+forgotten, so a retry with the same `cid` goes through. A `ui_send` without
+`cid` is dropped silently when it cannot be sent, as before. A `ui_send`
+whose `cid` is not 1 to 64 of `A-Z a-z 0-9 . _ : -` is not sent at all: it
+could not be told from its own retry, and could not be answered. A companion
+may answer a message it does not pass on itself, with other `why` values
+(playdown-remote: `readonly`, `big`): a device treats any `ok: false` as "not
+sent".
+
+`ui_page` and `ui_ack` are not replayed: a companion that falls behind gets
+every watched chat again whole (`ui`), but a page or an answer it missed is
+gone. Ask for the page again, and treat a message with neither its turn nor an
+answer after a while as not sent.
 
 ## Commands for a device (capability `rpc`)
 

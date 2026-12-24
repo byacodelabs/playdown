@@ -214,7 +214,8 @@ export class ClaudeUiSession {
     await invoke("claude_send", { id: this.id, line });
   }
 
-  async send(text: string, images: { mediaType: string; data: string }[] = []) {
+  /** `cid`: a phone's id for the message (remote.ts), kept on the turn. */
+  async send(text: string, images: { mediaType: string; data: string }[] = [], cid?: string) {
     const t = text.trim();
     if (!t && !images.length) return;
     if (!this.titled && !t.startsWith("/")) {
@@ -222,7 +223,7 @@ export class ClaudeUiSession {
       this.hooks.title(t.split("\n")[0].slice(0, 60));
     }
     this.trackCommand(t);
-    this.chat.addUser(t, images);
+    this.chat.addUser(t, images, cid);
     this.emitStatus();
     try {
       await this.start();

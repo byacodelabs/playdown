@@ -13,10 +13,12 @@ import type { Pic, Row, ToolRow, Turn } from "./model.svelte";
 import type { Json, PermissionRequest } from "./protocol";
 import { MODE_INFO } from "./protocol";
 import { agentFailed, agentLine, agentRunning, phaseView, wfRunning, type WfState } from "./workflow";
+import { CidLog, cidOf, firstChanged, haveOf, pageRange, slicePage, stamp, windowHashes } from "./sync";
 import { BG_LABEL, EFFORT_LEVELS, agentStep, alwaysLabel, bgPhase, hiddenTool, isAgentTool, localReply, modelChoices, prettyModel, splitAttached, toolDiff, toolTitle } from "./tools";
 
-/** Only the recent turns go to a phone. */
-export const MAX_TURNS = 40;
+/** Only the recent turns go to a phone with every update; older ones it asks
+ *  for a page at a time (`ui_page`). */
+export const MAX_TURNS = 50;
 const POLL_MS = 250;
 const MAX_NESTED_ROWS = 30;
 
@@ -31,7 +33,7 @@ const clip = (s: unknown, n: number): string => {
 // when it asks for it (`ui_pic`).
 
 const thumbs = new Map<string, string>(); // "<session>:<turn>:<n>" -> data URL ("" = could not make one)
-const making = new Set<string>();
+const making = new Map<string, Promise<void>>();
 
 /** `p` redrawn to fit `side` pixels, as a JPEG data URL. */
 function jpegOf(p: Pic, side: number, quality: number): Promise<string> {
@@ -58,19 +60,27 @@ function jpegOf(p: Pic, side: number, quality: number): Promise<string> {
 function thumbOf(key: string, p: Pic): string {
   const have = thumbs.get(key);
   if (have !== undefined) return have;
-  if (!making.has(key)) {
-    making.add(key);
-    jpegOf(p, 144, 0.7).then(
-      (u) => thumbs.set(key, u),
-      () => thumbs.set(key, ""),
-    );
-  }
+  thumbWait(key, p);
   return "";
+}
+
+/** Resolves once the thumbnail is made (or could not be). */
+function thumbWait(key: string, p: Pic): Promise<void> {
+  if (thumbs.has(key)) return Promise.resolve();
+  let w = making.get(key);
+  if (!w) {
+    w = jpegOf(p, 144, 0.7).then(
+      (u) => void thumbs.set(key, u),
+      () => void thumbs.set(key, ""),
+    );
+    making.set(key, w);
+  }
+  return w;
 }
 
 function dropThumbs(id: string) {
   for (const k of [...thumbs.keys()]) if (k.startsWith(`${id}:`)) thumbs.delete(k);
-  for (const k of [...making]) if (k.startsWith(`${id}:`)) making.delete(k);
+  for (const k of [...making.keys()]) if (k.startsWith(`${id}:`)) making.delete(k);
 }
 
 function simpleRow(r: Row, cwd: string, depth: number): Json | null {
@@ -190,6 +200,7 @@ function simpleTurn(t: Turn, cwd: string, sid: string): Json {
     if (t.user.images) out.i = t.user.images;
     if (t.user.pics?.length) out.ims = t.user.pics.map((p, n) => thumbOf(`${sid}:${t.key}:${n}`, p));
     if (t.user.command) out.c = t.user.command;
+    if (t.user.cid) out.cid = t.user.cid;
   }
   if (lr) {
     out.div = lr.label ?? lr.text; // a divider on the phone too
@@ -241,6 +252,8 @@ function simpleMeta(s: ClaudeUiSession): Json {
     cost: c.costUsd || 0,
     cwd: s.cwd,
     err: s.error,
+    // A phone keeps its copy of the chat under this (the row id changes when Playdown restarts).
+    ...(s.sessionId ? { sid: s.sessionId } : {}),
     models: modelChoices(c.models).map((m) => ({ v: m.value, t: m.title, s: m.sub, e: m.earlier })),
     levels: EFFORT_LEVELS.map((l) => [l.v, l.label]),
     modes: MODE_INFO.map((m) => [m.mode, m.label, m.hint, !!m.danger]),
@@ -275,22 +288,25 @@ const simpleCommands = (list: Commands) =>
 
 class UiRemote {
   private watching = new Set<string>();
-  private cache = new Map<string, { offset: number; turns: string[]; meta: string; pending: string; cmds: Commands; quiet: number }>();
+  /** What the hub holds of each chat (the last push). Kept while no phone
+   *  watches, so the next phone to attach costs a diff, not the whole window;
+   *  dropped with the chat (`forget`), which drops the hub's copy too. */
+  private cache = new Map<string, { offset: number; turns: string[]; hs: string[]; meta: string; pending: string; cmds: Commands; quiet: number }>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private tickN = 0;
 
-  /** A phone started watching `id` (it needs the whole conversation). */
+  /** A phone started watching `id`. The hub answered it from its copy; this
+   *  brings that copy up to date (only what changed since the last push). */
   attach(id: string) {
     this.watching.add(id);
-    this.cache.delete(id);
+    const c = this.cache.get(id);
+    if (c) c.quiet = 0;
     this.push(id);
     this.timer ??= setInterval(() => this.tick(), POLL_MS);
   }
 
   detach(id: string) {
     this.watching.delete(id);
-    this.cache.delete(id);
-    dropThumbs(id);
     if (!this.watching.size && this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -300,6 +316,9 @@ class UiRemote {
   /** The session ended: the hub forgets it too. */
   forget(id: string) {
     this.detach(id);
+    this.cache.delete(id);
+    dropThumbs(id);
+    sentCids.forget(id);
     void invoke("bridge_ui_drop", { id }).catch(() => {});
   }
 
@@ -323,6 +342,7 @@ class UiRemote {
     const all = s.chat.turns;
     const offset = Math.max(0, all.length - MAX_TURNS);
     const objs = all.slice(offset).map((t) => simpleTurn(t, s.cwd, id));
+    // The JSON without ix/h: compared with the last push, and what `h` is the hash of.
     const turns = objs.map((o) => JSON.stringify(o));
     const metaO = simpleMeta(s);
     const pendO = s.pending.map((p) => simplePending(p, s.cwd));
@@ -330,16 +350,17 @@ class UiRemote {
     const pending = JSON.stringify(pendO);
     const cmds = s.chat.commands;
     const c = this.cache.get(id);
-    let from = 0;
-    if (c && c.offset === offset) while (from < turns.length && from < c.turns.length && turns[from] === c.turns[from]) from++;
+    const from = firstChanged(c, offset, turns);
     if (c && from === turns.length && from === c.turns.length && meta === c.meta && pending === c.pending && cmds === c.cmds) {
       c.quiet++;
       return;
     }
-    this.cache.set(id, { offset, turns, meta, pending, cmds, quiet: 0 });
+    const hs = windowHashes(c?.hs, from, turns);
+    this.cache.set(id, { offset, turns, hs, meta, pending, cmds, quiet: 0 });
     // The command list is several KB and hardly ever changes: not with every update.
     const newCmds = c?.cmds === cmds ? null : simpleCommands(cmds);
-    void invoke("bridge_ui_state", { id, meta: metaO, pending: pendO, cmds: newCmds, offset, from, turns: objs.slice(from) }).catch(() => {});
+    const tail = stamp(objs.slice(from), offset + from, hs.slice(from));
+    void invoke("bridge_ui_state", { id, meta: metaO, pending: pendO, cmds: newCmds, offset, from, n: all.length, turns: tail }).catch(() => {});
   }
 }
 
@@ -380,11 +401,24 @@ function attachedOf(v: unknown): Attached[] {
  *  rows and cost. The phone sees `busy` / `starting` in `meta` and holds its
  *  send button; a request that arrives anyway is dropped. */
 const canSend = (s: ClaudeUiSession) => !s.chat.busy && !s.starting;
+const notNow = (s: ClaudeUiSession) => (s.starting ? "starting" : "busy");
+
+const sentCids = new CidLog();
+
+/** A message from a phone was not sent: say so, so it can offer a retry
+ *  (only to a phone that gave its message a `cid`). */
+function notSent(id: string, cid: string | undefined, why: "busy" | "starting" | "empty" | "gone") {
+  if (!cid) return;
+  sentCids.drop(id, cid);
+  void invoke("bridge_ui_ack", { id, cid, ok: false, why }).catch(() => {});
+}
 
 /** Photos go to Claude as images; any other file is saved on this computer and
  *  its path is added to the message, which Claude can read. */
-async function sendWithFiles(s: ClaudeUiSession, text: string, files: Attached[]) {
-  if (!canSend(s)) return;
+async function sendWithFiles(s: ClaudeUiSession, text: string, files: Attached[], cid?: string) {
+  if (!canSend(s)) return notSent(s.id, cid, notNow(s));
+  // Taken now, not after the files are saved: a retry that arrives meanwhile is a repeat too.
+  if (cid) sentCids.add(s.id, cid);
   const images = files.filter((f) => IMAGE_TYPES.includes(f.mime)).map((f) => ({ mediaType: f.mime, data: f.data }));
   const paths: string[] = [];
   for (const f of files) {
@@ -397,7 +431,27 @@ async function sendWithFiles(s: ClaudeUiSession, text: string, files: Attached[]
   }
   const body = paths.length ? `${text}${text ? "\n\n" : ""}Attached file${paths.length > 1 ? "s" : ""}: ${paths.join(", ")}` : text;
   // Saving files takes time: the turn may have started meanwhile.
-  if ((body.trim() || images.length) && canSend(s)) void s.send(body, images);
+  if (!body.trim() && !images.length) return notSent(s.id, cid, "empty");
+  if (!canSend(s)) return notSent(s.id, cid, notNow(s));
+  void s.send(body, images, cid);
+}
+
+/** Older turns for a phone scrolling up (`ui_page`), from the whole chat. */
+async function sendPage(s: ClaudeUiSession, m: Req) {
+  const before = typeof m.before === "number" && Number.isInteger(m.before) && m.before >= 0 ? m.before : -1;
+  if (before < 0) return;
+  const n = typeof m.n === "number" && Number.isInteger(m.n) ? m.n : 50;
+  const all = s.chat.turns;
+  const { lo, hi } = pageRange(all.length, before, n);
+  // Thumbnails first: a page is sent once, it is not polled like the window.
+  const waits: Promise<void>[] = [];
+  for (let i = lo; i < hi; i++) all[i].user?.pics?.forEach((p, k) => waits.push(thumbWait(`${s.id}:${all[i].key}:${k}`, p)));
+  await Promise.all(waits);
+  const page = slicePage(all.length, before, n, haveOf(m.have), (ix) => {
+    const o = simpleTurn(all[ix], s.cwd, s.id);
+    return { o, s: JSON.stringify(o) };
+  });
+  void invoke("bridge_ui_page", { id: s.id, before, from: page.from, n: all.length, turns: page.turns }).catch(() => {});
 }
 
 /** Past Claude sessions of the open folder, for a phone's "Resume" list. */
@@ -438,15 +492,26 @@ export async function handleUi(m: Req) {
     return;
   }
   const s = isStr(m.id, 64) ? claudeUi.get(m.id) : undefined;
-  if (!s) return;
+  const cid = m.op === "ui_send" ? cidOf(m.cid) : undefined;
+  if (cid === null) return; // a message with a bad id: see cidOf
+  if (!s) {
+    if (isStr(m.id, 64)) notSent(m.id, cid, "gone");
+    return;
+  }
   const pending = (): PermissionRequest | undefined => s.pending.find((p) => p.requestId === m.req);
   switch (m.op) {
     case "ui_send": {
+      // The same message again (a retry after the connection dropped): sent already.
+      if (cid && sentCids.has(s.id, cid)) break;
       const text = isStr(m.text, 64_000) ? m.text.trim() : "";
       const files = attachedOf(m.files);
-      if (text || files.length) void sendWithFiles(s, text, files);
+      if (text || files.length) void sendWithFiles(s, text, files, cid);
+      else notSent(s.id, cid, "empty");
       break;
     }
+    case "ui_page":
+      await sendPage(s, m);
+      break;
     case "ui_allow": {
       const req = pending();
       if (!req) break;

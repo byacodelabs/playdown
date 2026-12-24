@@ -61,6 +61,8 @@ struct UiState {
     turns: Vec<serde_json::Value>,
     /// Turns the frontend left out at the start (only the recent ones are kept).
     offset: u64,
+    /// Turns in the whole chat (chat sync v2: phones page back through the rest).
+    n: u64,
     /// Slash commands: several KB that hardly ever change, so an update carries
     /// them only when they did.
     cmds: serde_json::Value,
@@ -84,6 +86,16 @@ fn ui_resync(
         .collect()
 }
 
+/// `[[ix, h], …]` for every turn the hub holds (chat sync v2): a phone checks
+/// its own copy against it and asks again for what it lacks. Built from the
+/// turns themselves, so it can never disagree with them.
+fn ui_win(turns: &[serde_json::Value]) -> serde_json::Value {
+    turns
+        .iter()
+        .filter_map(|t| Some(json!([t["ix"].as_u64()?, t["h"].as_str()?])))
+        .collect()
+}
+
 fn ui_event(
     id: &str,
     st: &UiState,
@@ -94,6 +106,7 @@ fn ui_event(
     let mut ev = json!({
         "ev": "ui", "id": id, "meta": st.meta, "pending": st.pending,
         "offset": st.offset, "from": from, "turns": tail,
+        "n": st.n, "win": ui_win(&st.turns),
     });
     if with_cmds {
         ev["cmds"] = st.cmds.clone();
@@ -104,6 +117,53 @@ fn ui_event(
 /// Everything about a chat, for a device that has nothing of it yet.
 fn ui_whole(id: &str, st: &UiState) -> String {
     ui_event(id, st, 0, &st.turns, true)
+}
+
+/// Most `[ix, h]` pairs read from a phone's `have` (it sends at most 50).
+const MAX_HAVE: usize = 100;
+
+/// The answer to `ui_attach`. A v2 phone (`v: 2`, `have: [[ix, h], …]`) gets
+/// the window from the first turn it lacks or holds differently on; anything
+/// else gets the whole chat, as before. Not just the missing turns one by one:
+/// the companion hands this event to every phone watching the chat, and an
+/// older one applies it as "replace from `from` on", so it has to be a valid
+/// update for them too. Usually the phone lacks only the newest turns, and
+/// then it is exactly those.
+fn ui_attach_reply(id: &str, st: &UiState, req: &serde_json::Value) -> String {
+    let Some(have) = req["have"].as_array().filter(|_| req["v"].as_u64() == Some(2)) else {
+        return ui_whole(id, st);
+    };
+    let have: HashMap<u64, &str> = have
+        .iter()
+        .take(MAX_HAVE)
+        .filter_map(|p| Some((p[0].as_u64()?, p[1].as_str()?)))
+        .collect();
+    let held = |t: &serde_json::Value| {
+        matches!((t["ix"].as_u64(), t["h"].as_str()), (Some(ix), Some(h)) if have.get(&ix) == Some(&h))
+    };
+    let from = st.turns.iter().position(|t| !held(t)).unwrap_or(st.turns.len());
+    ui_event(id, st, from, &st.turns[from..], true)
+}
+
+/// A device's id for a message (`ui_send` `cid`): up to 64 letters, digits
+/// and `. _ : -`, as the frontend checks it too (remote.ts `cidOf`). A send
+/// with any other `cid` is dropped there, so it gets no answer here either.
+fn cid_ok(c: &str) -> bool {
+    (1..=64).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+/// `ui_page`: older turns, for a phone scrolling up (chat sync v2).
+fn ui_page_event(id: &str, before: u64, from: u64, n: u64, turns: &serde_json::Value) -> String {
+    json!({ "ev": "ui_page", "id": id, "before": before, "from": from, "n": n, "turns": turns }).to_string()
+}
+
+/// `ui_ack`: what became of a phone's message (chat sync v2).
+fn ui_ack_event(id: &str, cid: &str, ok: bool, why: Option<&str>) -> String {
+    let mut ev = json!({ "ev": "ui_ack", "id": id, "cid": cid, "ok": ok });
+    if let Some(why) = why {
+        ev["why"] = json!(why);
+    }
+    ev.to_string()
 }
 
 /// Per-session replay state: output ring + tracked DEC private modes.
@@ -331,6 +391,20 @@ impl BridgeHub {
         }
     }
 
+    /// A `ui_send` with a `cid` for a chat no window has (closed, or Playdown
+    /// restarted since): answered here with `ui_ack` "gone", as no window
+    /// would take the request up.
+    fn ui_gone(&self, req: &serde_json::Value) -> Option<String> {
+        if req["op"] != "ui_send" {
+            return None;
+        }
+        let cid = req["cid"].as_str().filter(|c| cid_ok(c))?;
+        let id = req["id"].as_str()?;
+        let wins = self.windows.lock().unwrap();
+        let known = wins.values().any(|w| w.sessions.iter().any(|s| s.id == id && s.kind.as_deref() == Some("claude-ui")));
+        (!known).then(|| ui_ack_event(id, cid, false, Some("gone")))
+    }
+
     /// A window closed: its sessions and project are gone from the lists.
     pub fn drop_window(&self, label: &str) {
         if self.windows.lock().unwrap().remove(label).is_some() {
@@ -370,6 +444,7 @@ pub fn bridge_ui_state(
     cmds: Option<serde_json::Value>,
     offset: u64,
     from: usize,
+    n: Option<u64>,
     turns: Vec<serde_json::Value>,
 ) {
     let line = {
@@ -384,6 +459,7 @@ pub fn bridge_ui_state(
         }
         let from = from.min(st.turns.len());
         apply_ui_tail(&mut st.turns, from, turns.clone());
+        st.n = n.unwrap_or(offset + st.turns.len() as u64);
         ui_event(&id, st, from, &turns, new_cmds)
     };
     let _ = hub.ui_tx.send((id, line));
@@ -534,6 +610,22 @@ pub fn bridge_ui_pic(hub: State<Hub>, id: String, k: String, n: u32, mime: Strin
 #[tauri::command]
 pub fn bridge_ui_steps(hub: State<Hub>, id: String, tool: String, agent: String, count: usize, steps: serde_json::Value) {
     let line = json!({ "ev": "ui_steps", "id": id, "tool": tool, "agent": agent, "count": count, "steps": steps }).to_string();
+    let _ = hub.ui_tx.send((id, line));
+}
+
+/// A page of older turns a phone asked for (`ui_page`), from the frontend
+/// (which has the whole chat), to phones watching that chat.
+#[tauri::command]
+pub fn bridge_ui_page(hub: State<Hub>, id: String, before: u64, from: u64, n: u64, turns: serde_json::Value) {
+    let line = ui_page_event(&id, before, from, n, &turns);
+    let _ = hub.ui_tx.send((id, line));
+}
+
+/// A phone's message was not sent (busy, empty, gone…): the frontend says so,
+/// to phones watching that chat, so the one that sent it can offer a retry.
+#[tauri::command]
+pub fn bridge_ui_ack(hub: State<Hub>, id: String, cid: String, ok: bool, why: Option<String>) {
+    let line = ui_ack_event(&id, &cid, ok, why.as_deref());
     let _ = hub.ui_tx.send((id, line));
 }
 
@@ -706,7 +798,9 @@ impl UiAttach {
         if self.ids.insert(id.to_string()) {
             *self.hub.ui_watchers.lock().unwrap().entry(id.to_string()).or_insert(0) += 1;
         }
-        // Every attach asks the frontend for a full update (this viewer is new).
+        // Every attach tells the frontend, which starts building updates if
+        // nobody watched yet and brings the hub's copy (what the reply came
+        // from) up to date.
         let _ = self.app.emit("bridge://ui-attach", id);
     }
 
@@ -751,10 +845,21 @@ impl Drop for UiAttach {
 /// Largest `ui_send` request: text plus base64 attachments.
 const MAX_UI_SEND: usize = 16 * 1024 * 1024;
 
-const UI_OPS: [&str; 11] = [
+const UI_OPS: [&str; 12] = [
     "ui_send", "ui_allow", "ui_deny", "ui_interrupt", "ui_mode", "ui_model", "ui_effort", "ui_open",
-    "ui_pic", "ui_history", "ui_steps",
+    "ui_pic", "ui_history", "ui_steps", "ui_page",
 ];
+
+/// Whether a chat-UI request goes on to the frontend: one it knows, naming a
+/// chat (`ui_open` / `ui_history` need none), and not too large. A message may
+/// carry photos and files; everything else is tiny.
+fn ui_op_ok(op: &str, req: &serde_json::Value, len: usize) -> bool {
+    let has_id = req["id"].as_str().is_some_and(|i| !i.is_empty() && i.len() <= 64);
+    let cap = if op == "ui_send" { MAX_UI_SEND } else { 256 * 1024 };
+    // A page is asked for below a turn index; without one there is nothing to answer.
+    let page_ok = op != "ui_page" || req["before"].as_u64().is_some();
+    UI_OPS.contains(&op) && (op == "ui_open" || op == "ui_history" || has_id) && page_ok && len <= cap
+}
 
 /// Largest `rpc` request line accepted (a saved file travels inside one).
 const MAX_RPC: usize = 16 * 1024 * 1024;
@@ -1007,7 +1112,7 @@ async fn serve_client(
                             watching.attach(id);
                             let full = {
                                 let all = hub.ui_state.lock().unwrap();
-                                all.get(id).map(|st| ui_whole(id, st))
+                                all.get(id).map(|st| ui_attach_reply(id, st, &req))
                             };
                             if let Some(ev) = full {
                                 write.write_all(format!("{ev}\n").as_bytes()).await?;
@@ -1020,11 +1125,13 @@ async fn serve_client(
                         }
                     }
                     op if caps_ui && UI_OPS.contains(&op) => {
-                        let has_id = req["id"].as_str().is_some_and(|i| !i.is_empty() && i.len() <= 64);
-                        // A message may carry photos and files; everything else is tiny.
-                        let cap = if op == "ui_send" { MAX_UI_SEND } else { 256 * 1024 };
-                        if (op == "ui_open" || op == "ui_history" || has_id) && line.len() <= cap {
-                            let _ = app.emit("bridge://ui", &req);
+                        if ui_op_ok(op, &req, line.len()) {
+                            match hub.ui_gone(&req) {
+                                Some(ev) => write.write_all(format!("{ev}\n").as_bytes()).await?,
+                                None => {
+                                    let _ = app.emit("bridge://ui", &req);
+                                }
+                            }
                         }
                     }
                     // Chat-UI ops from a companion that did not ask for the
@@ -1275,6 +1382,128 @@ mod tests {
         assert_eq!(v["turns"].as_array().unwrap().len(), 3);
         assert_eq!(v["offset"], 7);
         assert_eq!(v["cmds"][0][0], "review", "a device that joins late needs them");
+        assert!(v["win"].is_array() && v.get("n").is_some(), "v2 phones check their copy against it");
+    }
+
+    /// A window of turns as the frontend sends them: `ix` from `offset` on, `h` per turn.
+    fn turns(offset: u64, hs: &[&str]) -> Vec<serde_json::Value> {
+        hs.iter().enumerate().map(|(i, h)| json!({ "k": format!("k{i}"), "ix": offset + i as u64, "h": h })).collect()
+    }
+
+    fn state(offset: u64, hs: &[&str]) -> UiState {
+        let turns = turns(offset, hs);
+        UiState { n: offset + turns.len() as u64, turns, offset, cmds: json!([["review", ""]]), ..Default::default() }
+    }
+
+    fn parse(line: &str) -> serde_json::Value {
+        serde_json::from_str(line).unwrap()
+    }
+
+    #[test]
+    fn every_ui_event_carries_the_total_and_the_window() {
+        let st = state(10, &["a", "b", "c"]);
+        let v = parse(&ui_event("x", &st, 2, &st.turns[2..], false));
+        assert_eq!(v["n"], 13);
+        assert_eq!(v["win"], json!([[10, "a"], [11, "b"], [12, "c"]]), "the whole window, not just the update");
+        // Turns without ix/h (nothing to compare) are left out of `win`.
+        let old = UiState { turns: vec![json!({"k": "k1"})], ..Default::default() };
+        assert_eq!(parse(&ui_whole("x", &old))["win"], json!([]));
+    }
+
+    #[test]
+    fn a_v1_attach_gets_the_whole_chat_as_before() {
+        let st = state(10, &["a", "b", "c"]);
+        for req in [json!({ "op": "ui_attach", "id": "x" }), json!({ "op": "ui_attach", "id": "x", "have": [[10, "a"]] })] {
+            let v = parse(&ui_attach_reply("x", &st, &req));
+            assert_eq!(v["from"], 0);
+            assert_eq!(v["offset"], 10);
+            assert_eq!(v["turns"].as_array().unwrap().len(), 3);
+            assert_eq!(v["cmds"][0][0], "review");
+        }
+        // Without v:2 the answer is byte for byte the old whole-chat event.
+        assert_eq!(ui_attach_reply("x", &st, &json!({ "op": "ui_attach", "id": "x" })), ui_whole("x", &st));
+    }
+
+    #[test]
+    fn a_v2_attach_gets_only_what_the_phone_lacks() {
+        let st = state(10, &["a", "b", "c", "d"]);
+        let reply = |have: serde_json::Value| parse(&ui_attach_reply("x", &st, &json!({ "op": "ui_attach", "id": "x", "v": 2, "have": have })));
+        // Has the older turns: gets the newest two, and `from` says where they go.
+        let v = reply(json!([[8, "y"], [9, "z"], [10, "a"], [11, "b"]]));
+        assert_eq!(v["from"], 2);
+        assert_eq!(v["turns"], json!([st.turns[2], st.turns[3]]));
+        assert_eq!(v["n"], 14);
+        assert_eq!(v["win"].as_array().unwrap().len(), 4);
+        assert_eq!(v["cmds"][0][0], "review", "a phone that joins needs the commands");
+        // Has everything: no turns, still meta, pending, n and win.
+        let v = reply(json!([[10, "a"], [11, "b"], [12, "c"], [13, "d"]]));
+        assert_eq!(v["from"], 4);
+        assert_eq!(v["turns"], json!([]));
+        assert!(v.get("meta").is_some() && v.get("pending").is_some());
+        // A changed turn in the middle: from there on (still a valid update for an older phone).
+        let v = reply(json!([[10, "a"], [11, "OLD"], [12, "c"], [13, "d"]]));
+        assert_eq!(v["from"], 1);
+        assert_eq!(v["turns"].as_array().unwrap().len(), 3);
+        // Nothing usable: the whole window.
+        let v = reply(json!(["junk", [10], [-1, "a"]]));
+        assert_eq!(v["from"], 0);
+        assert_eq!(v["turns"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_v2_attach_reply_applied_by_an_older_phone_gives_the_same_chat() {
+        // An older phone on the same companion gets the reply too and does
+        // turns[..from] + reply.turns: it must end up with the hub's window.
+        let st = state(10, &["a", "b2", "c", "d"]);
+        let old_phone = turns(10, &["a", "b", "c"]); // missed "b" changing and "d"
+        let v = parse(&ui_attach_reply("x", &st, &json!({ "op": "ui_attach", "id": "x", "v": 2, "have": [[10, "a"], [11, "b"], [12, "c"]] })));
+        let mut got = old_phone.clone();
+        apply_ui_tail(&mut got, v["from"].as_u64().unwrap() as usize, v["turns"].as_array().unwrap().clone());
+        assert_eq!(got, st.turns);
+    }
+
+    #[test]
+    fn ui_page_is_a_read_only_request_that_reaches_watchers_of_its_chat() {
+        let page = json!({ "op": "ui_page", "id": "x", "before": 50, "n": 50, "have": [] });
+        assert!(ui_op_ok("ui_page", &page, 100));
+        assert!(!ui_op_ok("ui_page", &json!({ "op": "ui_page", "before": 50 }), 100), "it names a chat");
+        assert!(!ui_op_ok("ui_page", &page, 256 * 1024 + 1), "small requests only");
+        for before in [json!(-1), json!(1.5), json!("50"), json!(null)] {
+            assert!(!ui_op_ok("ui_page", &json!({ "op": "ui_page", "id": "x", "before": before }), 100), "{before}");
+        }
+        assert!(!ui_op_ok("ui_nope", &page, 10));
+        assert!(ui_op_ok("ui_send", &json!({ "id": "x" }), 1024 * 1024), "a message may carry files");
+
+        let hub = BridgeHub::default();
+        let mut rx = hub.ui_tx.subscribe();
+        let turns = json!([{ "k": "k1", "ix": 0, "h": "a" }]);
+        let _ = hub.ui_tx.send(("x".into(), ui_page_event("x", 1, 0, 60, &turns)));
+        let (id, line) = rx.try_recv().unwrap();
+        assert_eq!(id, "x", "fanned out by chat, like `ui`");
+        let v = parse(&line);
+        assert_eq!((v["ev"].as_str(), v["before"].as_u64(), v["from"].as_u64(), v["n"].as_u64()), (Some("ui_page"), Some(1), Some(0), Some(60)));
+        assert_eq!(v["turns"], turns);
+    }
+
+    #[test]
+    fn a_message_to_a_chat_that_is_gone_is_answered_by_the_hub() {
+        let hub = BridgeHub::default();
+        hub.windows.lock().unwrap().insert("main".into(), WinState { root: "/p".into(), sessions: vec![sess("u1", Some("claude-ui")), sess("t1", None)] });
+        let send = |id: &str, cid: Option<&str>| json!({ "op": "ui_send", "id": id, "text": "hi", "cid": cid });
+        assert!(hub.ui_gone(&send("u1", Some("c1"))).is_none(), "a chat that exists: the frontend answers");
+        let v = parse(&hub.ui_gone(&send("u9", Some("c1"))).unwrap());
+        assert_eq!(v, json!({ "ev": "ui_ack", "id": "u9", "cid": "c1", "ok": false, "why": "gone" }));
+        assert!(hub.ui_gone(&send("t1", Some("c1"))).is_some(), "a terminal is not a chat");
+        assert!(hub.ui_gone(&send("u9", None)).is_none(), "no cid: dropped silently, as before");
+        let long = "c".repeat(65);
+        for bad in ["", "a b", "\"x\"", "é", long.as_str()] {
+            assert!(hub.ui_gone(&send("u9", Some(bad))).is_none(), "a bad cid is not echoed: {bad:?}");
+        }
+        assert!(hub.ui_gone(&send("u9", Some("3f2a-9c:1_b.x"))).is_some());
+        assert!(hub.ui_gone(&json!({ "op": "ui_allow", "id": "u9", "cid": "c1" })).is_none());
+        let v = parse(&ui_ack_event("u1", "c2", false, Some("busy")));
+        assert_eq!((v["ok"].as_bool(), v["why"].as_str()), (Some(false), Some("busy")));
+        assert!(parse(&ui_ack_event("u1", "c2", true, None)).get("why").is_none());
     }
 
     #[cfg(unix)]

@@ -83,7 +83,9 @@ export const MAX_PICS = 8;
 
 export interface Turn {
   key: string;
-  user?: { text: string; images?: number; command?: string; pics?: Pic[] };
+  /** `cid`: the id a phone gave the message it sent (chat sync v2); the turn
+   *  showing up with it is the phone's confirmation. */
+  user?: { text: string; images?: number; command?: string; pics?: Pic[]; cid?: string };
   rows: Row[];
   done: boolean;
   result?: { costUsd?: number; durationMs?: number; isError?: boolean };
@@ -392,12 +394,14 @@ export class ChatModel {
 
   // ---- live ----------------------------------------------------------------
 
-  addUser(text: string, pics: Pic[] = []) {
+  addUser(text: string, pics: Pic[] = [], cid?: string) {
     // "/model x" is a command, not a message: it must not look like one of ours.
     const name = /^\/([\w:-]+)(\s|$)/.exec(text)?.[1];
     const command = name && (!this.commands.length || this.commands.some((c) => c.name === name)) ? `/${name}` : undefined;
     this.stopRequested = false;
-    this.turns.push({ key: nextKey(), user: { text, images: pics.length, command, pics: pics.slice(0, MAX_PICS) }, rows: [], done: false, at: Date.now() });
+    const user: Turn["user"] = { text, images: pics.length, command, pics: pics.slice(0, MAX_PICS) };
+    if (cid) user.cid = cid;
+    this.turns.push({ key: nextKey(), user, rows: [], done: false, at: Date.now() });
     this.busy = true;
   }
 

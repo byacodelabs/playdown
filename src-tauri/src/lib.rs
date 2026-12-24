@@ -964,6 +964,8 @@ pub fn run() {
             bridge::bridge_ui_pic,
             bridge::bridge_ui_steps,
             bridge::bridge_ui_history,
+            bridge::bridge_ui_page,
+            bridge::bridge_ui_ack,
             bridge::bridge_clients,
             bridge::bridge_disconnect,
             app_update::app_update_check,
