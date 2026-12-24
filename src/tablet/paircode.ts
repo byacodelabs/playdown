@@ -44,7 +44,11 @@ export function pairErrorText(err: string): string {
     case "update_playdown":
       return "This app is newer than Playdown on the computer. Update Playdown there, then try again.";
     case "invalid_or_expired":
-      return "That code is wrong, expired, or already used. On the computer press “New code” and scan again.";
+      return "That code is wrong, or pairing is not open. On the computer open Settings ▸ Devices ▸ Pair a device… and scan again.";
+    case "busy":
+      return "Another device is being paired right now. Try again in a moment.";
+    case "full":
+      return "This computer has 12 paired devices already. Remove one in Settings ▸ Devices, then try again.";
     case "declined":
       return "The request was declined on the computer.";
     case "timeout":

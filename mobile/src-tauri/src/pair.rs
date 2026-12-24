@@ -1,5 +1,5 @@
 //! Pairing from the app's side (PLAN-tablet-android.md, 10a): reach the computer,
-//! trade the one-time code for a device token once a person approves on the
+//! trade the pairing code for a device token once a person approves on the
 //! computer, keep the token. The page gets the computer's name and id, never the
 //! token.
 

@@ -145,11 +145,32 @@ impl Store {
         Ok(v)
     }
 
+    /// The computer's own answer (`hello.view_only`) is the truth about what
+    /// this device may do: Settings on the computer can switch a device between
+    /// full and look-only at any time. True when the stored value changed.
+    pub fn set_access(&self, id: &str, access: &str) -> bool {
+        let mut l = self.list.lock().unwrap();
+        let Some(c) = l.iter_mut().find(|c| c.id == id) else { return false };
+        if c.access == access {
+            return false;
+        }
+        c.access = access.to_string();
+        // Not saved => the next hello says it again; never fail a connection for it.
+        let _ = self.save(&l);
+        true
+    }
+
     pub fn forget(&self, id: &str) -> Result<(), String> {
         let mut l = self.list.lock().unwrap();
         l.retain(|c| c.id != id);
         self.save(&l)
     }
+}
+
+/// What a `hello` frame says this device may do: "view" or "full". None when
+/// it does not say (an older companion).
+pub fn access_from_hello(ev: &serde_json::Value) -> Option<&'static str> {
+    ev.get("view_only").and_then(|v| v.as_bool()).map(|v| if v { "view" } else { "full" })
 }
 
 #[cfg(test)]
@@ -165,6 +186,29 @@ mod tests {
             access: "full".into(),
             added: 1,
         }
+    }
+
+    #[test]
+    fn the_computers_hello_corrects_what_pairing_stored() {
+        let s = Store::load(None);
+        s.add(computer("a", "Mac", "10.0.0.2:7423")).unwrap();
+        // Switched to look-only on the computer after this device paired.
+        assert!(s.set_access("a", "view"));
+        assert_eq!(s.get("a").unwrap().access, "view");
+        // Same answer again, an unknown computer: nothing changes.
+        assert!(!s.set_access("a", "view"));
+        assert!(!s.set_access("nope", "full"));
+        assert!(s.set_access("a", "full"));
+    }
+
+    #[test]
+    fn hello_view_only_maps_to_access() {
+        use serde_json::json;
+        assert_eq!(access_from_hello(&json!({"ev":"hello","view_only":true})), Some("view"));
+        assert_eq!(access_from_hello(&json!({"ev":"hello","view_only":false})), Some("full"));
+        // An older companion does not say: keep what is stored.
+        assert_eq!(access_from_hello(&json!({"ev":"hello"})), None);
+        assert_eq!(access_from_hello(&json!({"view_only":"yes"})), None);
     }
 
     #[test]

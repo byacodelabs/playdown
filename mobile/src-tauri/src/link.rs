@@ -4,12 +4,12 @@
 //! the token anyway). Messages go to the page through a Channel.
 
 use crate::pair::allowed_host;
-use crate::store::{Computer, Store};
+use crate::store::{access_from_hello, Computer, Store};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio_tungstenite::tungstenite::{self, Message};
@@ -47,7 +47,7 @@ impl Links {
     /// `{t:"closed"}`. Err: "unknown", "revoked", or "unreachable:<addrs tried>".
     pub async fn open(
         &self,
-        store: &Store,
+        store: &Arc<Store>,
         id: &str,
         emit: impl Fn(Value) + Send + 'static,
     ) -> Result<Opened, String> {
@@ -57,11 +57,20 @@ impl Links {
         let (tx, mut rx) = unbounded_channel::<Out>();
         self.open.lock().unwrap().insert(handle, tx);
         let (mut w, mut r) = ws.split();
+        let (store, cid) = (store.clone(), c.id.clone());
         tauri::async_runtime::spawn(async move {
             loop {
                 tokio::select! {
                     m = r.next() => match m {
-                        Some(Ok(Message::Text(t))) => emit(json!({ "t": "text", "d": t.as_str() })),
+                        Some(Ok(Message::Text(t))) => {
+                            // The computer says what this device may do on every connect.
+                            if t.as_str().contains("\"ev\":\"hello\"") {
+                                if let Some(a) = serde_json::from_str::<Value>(t.as_str()).ok().as_ref().and_then(access_from_hello) {
+                                    store.set_access(&cid, a);
+                                }
+                            }
+                            emit(json!({ "t": "text", "d": t.as_str() }))
+                        }
                         Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                         Some(Ok(_)) => {}
                     },

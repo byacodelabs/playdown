@@ -209,6 +209,8 @@
                     <div class="muted">Loading…</div>
                   {:else if !workspace.root}
                     <div class="muted">Open a folder, or drag one onto the window.</div>
+                  {:else if workspace.error}
+                    <div class="muted">Can't show this folder: {workspace.error}</div>
                   {:else if workspace.tree.length === 0}
                     <div class="muted">No markdown files found.</div>
                   {:else}

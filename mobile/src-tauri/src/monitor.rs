@@ -5,7 +5,7 @@
 use crate::alerts::{Alert, Kind, Prefs, Tracker};
 use crate::link::connect;
 use crate::platform::{self, Post};
-use crate::store::{now, Computer, Store};
+use crate::store::{access_from_hello, now, Computer, Store};
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -122,7 +122,7 @@ impl Monitors {
             let (tx, rx) = unbounded_channel();
             run.insert(c.id.clone(), Running { stop: stop.clone(), cmd: tx });
             let (status, prefs) = (self.status.clone(), prefs.clone());
-            tauri::async_runtime::spawn(watch(c, stop, rx, status, prefs));
+            tauri::async_runtime::spawn(watch(c, store.clone(), stop, rx, status, prefs));
         }
         drop(run);
         let n = self.status.lock().unwrap().len().max(ids.len());
@@ -155,6 +155,7 @@ fn set(status: &Arc<Mutex<HashMap<String, Status>>>, c: &Computer, state: &str) 
 
 async fn watch(
     c: Computer,
+    store: Arc<Store>,
     stop: Arc<Notify>,
     mut cmd: tokio::sync::mpsc::UnboundedReceiver<String>,
     status: Arc<Mutex<HashMap<String, Status>>>,
@@ -168,7 +169,7 @@ async fn watch(
             Ok((ws, _addr)) => {
                 set(&status, &c, "connected");
                 backoff = 2;
-                if !session(&c, ws, &stop, &mut cmd, &prefs).await {
+                if !session(&c, &store, ws, &stop, &mut cmd, &prefs).await {
                     return;
                 }
                 set(&status, &c, "offline");
@@ -188,6 +189,7 @@ async fn watch(
 /// One connection's life. false = told to stop.
 async fn session(
     c: &Computer,
+    store: &Arc<Store>,
     ws: crate::link::Ws,
     stop: &Notify,
     cmd: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
@@ -195,7 +197,8 @@ async fn session(
 ) -> bool {
     let (mut w, mut r) = ws.split();
     let mut tracker = Tracker::default();
-    let can_act = c.access == "full";
+    // What the stored value said at pairing; every `hello` corrects it.
+    let mut can_act = c.access == "full";
     // Claude chats we attached to just to read the question.
     let mut asking: HashMap<String, (Alert, tokio::time::Instant)> = HashMap::new();
     let mut ping = tokio::time::interval(PING);
@@ -232,6 +235,12 @@ async fn session(
                 };
                 let Ok(ev) = serde_json::from_str::<Value>(t.as_str()) else { continue };
                 match ev.get("ev").and_then(|x| x.as_str()).unwrap_or("") {
+                    "hello" => {
+                        if let Some(a) = access_from_hello(&ev) {
+                            can_act = a == "full";
+                            store.set_access(&c.id, a);
+                        }
+                    }
                     "workspaces" => tracker.workspaces(&ev),
                     "sessions" => {
                         let p = prefs.lock().unwrap().clone();
