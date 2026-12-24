@@ -13,7 +13,9 @@
     "verbatimModuleSyntax": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true
+    "noFallthroughCasesInSwitch": true,
+    "baseUrl": ".",
+    "paths": { "@real-tauri/core": ["node_modules/@tauri-apps/api/core"], "@real-tauri/event": ["node_modules/@tauri-apps/api/event"] }
   },
   "include": ["src/**/*.ts", "src/**/*.svelte", "src/vite-env.d.ts"]
 }

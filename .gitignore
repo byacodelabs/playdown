@@ -22,3 +22,7 @@ src-tauri/gen/
 
 # Server helper (remote workspaces)
 server/target/
+dist-tablet/
+playdown-mobile.apk
+playdown-mobile.apk.idsig
+playdown-mobile-unsigned.apk

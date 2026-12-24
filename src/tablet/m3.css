@@ -1,0 +1,549 @@
+/* Material 3 look for the app's own pages (computers, projects, a project's
+   session list and its bars). Colours come from the app theme (app.css:
+   Dark / Dimmed / Light), so these pages sit well next to the editor, the
+   file tree and the chat. Shapes, type scale, state layers and components
+   follow m3.material.io. Only looks live here: no behaviour. */
+
+:root {
+  --md-font: Roboto, "Google Sans Text", system-ui, var(--sans);
+  --md-surface: var(--bg);
+  --md-surface-low: color-mix(in srgb, var(--bg-elev) 70%, var(--bg));
+  --md-surface-container: var(--bg-elev);
+  --md-surface-high: color-mix(in srgb, var(--bg-soft) 70%, var(--bg-elev));
+  --md-surface-highest: var(--bg-soft);
+  --md-on-surface: var(--text);
+  --md-on-surface-variant: var(--text-muted);
+  --md-outline: color-mix(in srgb, var(--text-muted) 55%, var(--bg));
+  --md-outline-variant: var(--border);
+  --md-primary: var(--accent);
+  --md-on-primary: #08213f;
+  --md-primary-container: color-mix(in srgb, var(--accent) 24%, var(--bg));
+  --md-on-primary-container: color-mix(in srgb, var(--accent) 45%, var(--text));
+  --md-secondary-container: color-mix(in srgb, var(--accent) 14%, var(--bg-elev));
+  --md-on-secondary-container: var(--text);
+  --md-error: var(--danger);
+  --md-on-error: #fff;
+  --md-error-container: color-mix(in srgb, var(--danger) 16%, var(--bg));
+  --md-on-error-container: color-mix(in srgb, var(--danger) 45%, var(--text));
+  --md-success: #3fb950;
+  --md-warn: #d29922;
+  --md-scrim: rgba(0, 0, 0, 0.5);
+  --md-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px 1px rgba(0, 0, 0, 0.15);
+  --md-shadow-3: 0 1px 3px rgba(0, 0, 0, 0.3), 0 4px 8px 3px rgba(0, 0, 0, 0.15);
+}
+:root[data-theme="light"] {
+  --md-on-primary: #fff;
+  --md-success: #1a7f37;
+  --md-warn: #9a6700;
+  --md-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.12), 0 1px 3px 1px rgba(0, 0, 0, 0.08);
+  --md-shadow-3: 0 1px 3px rgba(0, 0, 0, 0.12), 0 4px 8px 3px rgba(0, 0, 0, 0.1);
+}
+
+.md {
+  font-family: var(--md-font);
+  color: var(--md-on-surface);
+  -webkit-tap-highlight-color: transparent;
+}
+.md-ico {
+  flex: none;
+  display: block;
+}
+
+/* ---- state layer (hover / press) shared by everything you can tap ---- */
+.md-state {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+.md-state::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+  z-index: -1;
+}
+.md-state:not(:disabled):hover::after {
+  opacity: 0.08;
+}
+.md-state:not(:disabled):active::after {
+  opacity: 0.12;
+}
+.md button.md-state:not(:disabled):active {
+  filter: none;
+}
+
+/* ---- top app bar ---- */
+.md-topbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 64px;
+  padding: 8px 4px;
+  box-sizing: border-box;
+  background: var(--md-surface);
+  flex: none;
+}
+.md-topbar.scrolled,
+.md-topbar.tinted {
+  background: var(--md-surface-container);
+}
+.md-topbar .md-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 0 0 4px;
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.md-topbar .md-title:first-child {
+  margin-left: 12px;
+}
+.md-headline {
+  margin: 0;
+  padding: 12px 16px 20px;
+  font-size: 32px;
+  line-height: 40px;
+  font-weight: 400;
+}
+
+/* ---- icon button: 48dp target, 40dp state circle ---- */
+.md-icon-btn {
+  width: 48px;
+  height: 48px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: none;
+  color: var(--md-on-surface-variant);
+  border-radius: 50%;
+  cursor: pointer;
+  position: relative;
+}
+.md-icon-btn::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.md-icon-btn:not(:disabled):hover::before {
+  opacity: 0.08;
+}
+.md-icon-btn:not(:disabled):active::before {
+  opacity: 0.12;
+}
+.md .md-icon-btn:not(:disabled):active {
+  filter: none;
+}
+.md-icon-btn.lead {
+  color: var(--md-on-surface);
+}
+.md-icon-btn:disabled {
+  opacity: 0.38;
+}
+
+/* ---- buttons ---- */
+.md-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  min-height: 40px;
+  padding: 0 24px;
+  border-radius: 20px;
+  border: none;
+  font-family: var(--md-font);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.1px;
+  white-space: nowrap;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.md-btn .md-ico {
+  width: 18px;
+  height: 18px;
+  margin-left: -8px;
+}
+.md-btn.filled {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+}
+.md-btn.tonal {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+.md-btn.outlined {
+  background: transparent;
+  color: var(--md-primary);
+  border: 1px solid var(--md-outline);
+}
+.md-btn.text {
+  background: transparent;
+  color: var(--md-primary);
+  padding: 0 12px;
+}
+.md-btn.text .md-ico {
+  margin-left: -4px;
+}
+.md-btn.danger {
+  color: var(--md-error);
+}
+.md-btn.big {
+  height: 56px;
+  border-radius: 16px;
+  font-size: 16px;
+}
+.md-btn:disabled {
+  background: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
+  color: color-mix(in srgb, var(--md-on-surface) 38%, transparent);
+  border-color: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
+  cursor: default;
+}
+.md-btn.text:disabled,
+.md-btn.outlined:disabled {
+  background: transparent;
+}
+
+/* ---- extended FAB ---- */
+.md-fab {
+  position: fixed;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  height: 56px;
+  padding: 0 20px 0 16px;
+  border: none;
+  border-radius: 16px;
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  box-shadow: var(--md-shadow-3);
+  font-family: var(--md-font);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.1px;
+  cursor: pointer;
+}
+
+/* ---- cards and lists ---- */
+.md-card {
+  background: var(--md-surface-container);
+  border-radius: 12px;
+  padding: 16px;
+  box-sizing: border-box;
+  border: none;
+  color: inherit;
+  text-align: left;
+}
+.md-card.outlined {
+  background: var(--md-surface);
+  border: 1px solid var(--md-outline-variant);
+}
+button.md-card {
+  width: 100%;
+  font: inherit;
+  cursor: pointer;
+}
+.md-subhead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 20px 16px 8px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  letter-spacing: 0.1px;
+  color: var(--md-primary);
+}
+.md-avatar {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+.md-item-title {
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 500;
+  letter-spacing: 0.15px;
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.md-item-sub {
+  font-size: 14px;
+  line-height: 20px;
+  letter-spacing: 0.25px;
+  color: var(--md-on-surface-variant);
+  margin: 0;
+}
+.md-body {
+  font-size: 14px;
+  line-height: 20px;
+  letter-spacing: 0.25px;
+  color: var(--md-on-surface-variant);
+  margin: 0;
+}
+
+/* ---- chips and badges ---- */
+.md-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--md-outline-variant);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.1px;
+  color: var(--md-on-surface);
+  box-sizing: border-box;
+  white-space: nowrap;
+}
+.md-chip .md-ico {
+  width: 18px;
+  height: 18px;
+  color: var(--md-primary);
+}
+.md-chip.warn {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--md-warn) 18%, transparent);
+}
+.md-chip.warn .md-ico {
+  color: var(--md-warn);
+}
+.md-chip.error {
+  border-color: transparent;
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
+}
+.md-chip.error .md-ico {
+  color: var(--md-error);
+}
+.md-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  background: var(--md-error);
+  color: var(--md-on-error);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+}
+.md-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--md-warn);
+}
+.md-dot.up {
+  background: var(--md-success);
+}
+.md-dot.down,
+.md-dot.refused {
+  background: var(--md-error);
+}
+
+/* ---- outlined text field (label always floated) ---- */
+.md-field {
+  position: relative;
+  display: block;
+  margin-top: 6px;
+}
+.md-field > input {
+  width: 100%;
+  height: 56px;
+  box-sizing: border-box;
+  padding: 0 16px;
+  border-radius: 4px;
+  border: 1px solid var(--md-outline);
+  background: transparent;
+  color: var(--md-on-surface);
+  font-family: var(--md-font);
+  font-size: 16px;
+  letter-spacing: 0.5px;
+  outline: none;
+}
+.md-field > input::placeholder {
+  color: var(--md-on-surface-variant);
+  opacity: 0.7;
+}
+.md-field > input:focus {
+  border: 2px solid var(--md-primary);
+  padding: 0 15px;
+}
+.md-field > span {
+  position: absolute;
+  left: 12px;
+  top: -8px;
+  padding: 0 4px;
+  font-size: 12px;
+  line-height: 16px;
+  letter-spacing: 0.4px;
+  color: var(--md-on-surface-variant);
+  background: var(--md-field-bg, var(--md-surface));
+  pointer-events: none;
+}
+.md-field:focus-within > span {
+  color: var(--md-primary);
+}
+
+/* ---- dialog ---- */
+.md-scrim {
+  position: fixed;
+  inset: 0;
+  background: var(--md-scrim);
+  display: grid;
+  place-items: center;
+  z-index: 100;
+  padding: 24px;
+}
+.md-dialog {
+  background: var(--md-surface-high);
+  border-radius: 28px;
+  padding: 24px;
+  max-width: 400px;
+  width: 100%;
+  box-sizing: border-box;
+  box-shadow: var(--md-shadow-3);
+}
+.md-dialog h2 {
+  margin: 0 0 16px;
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 400;
+}
+.md-dialog .md-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 24px;
+}
+
+/* ---- menu ---- */
+.md-menu {
+  background: var(--md-surface-high);
+  border-radius: 4px;
+  padding: 8px 0;
+  box-shadow: var(--md-shadow-3);
+  min-width: 200px;
+}
+.md-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  border: none;
+  border-radius: 0;
+  background: none;
+  color: var(--md-on-surface);
+  font-family: var(--md-font);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.md-menu-item.on {
+  background: var(--md-secondary-container);
+}
+
+/* ---- navigation bar ---- */
+.md-navbar {
+  display: flex;
+  flex: none;
+  height: 80px;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  background: var(--md-surface-container);
+  box-sizing: content-box;
+}
+.md-navbar > button {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 12px 0 16px;
+  border: none;
+  border-radius: 0;
+  background: none;
+  color: var(--md-on-surface-variant);
+  font-family: var(--md-font);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.5px;
+  cursor: pointer;
+  min-height: 0;
+  opacity: 1;
+  box-shadow: none;
+}
+.md .md-navbar > button:active {
+  filter: none;
+}
+.md-navbar .ind {
+  position: relative;
+  width: 64px;
+  height: 32px;
+  border-radius: 16px;
+  display: grid;
+  place-items: center;
+  transition: background-color 200ms ease;
+}
+.md-navbar .ind::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.md-navbar > button:hover .ind::after {
+  opacity: 0.08;
+}
+.md-navbar > button:active .ind::after {
+  opacity: 0.12;
+}
+.md-navbar > button.on {
+  color: var(--md-on-surface);
+}
+.md-navbar > button.on .ind {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+.md-navbar .ind .md-badge {
+  position: absolute;
+  top: 0;
+  left: 34px;
+}

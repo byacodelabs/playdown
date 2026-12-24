@@ -6,6 +6,7 @@
 
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { terminal } from "../stores/terminal.svelte";
 import type { Req } from "./remote";
 
 type Remote = typeof import("./remote");
@@ -18,18 +19,23 @@ function remote(): Promise<Remote> {
   return loading;
 }
 
-// Only the main window acts, like tab management in the terminal store: the
-// events reach every window.
-const main = () => getCurrentWebviewWindow().label === "main";
+// Events reach every window; exactly one acts. A request that names a window
+// (`ws`: opening a chat in a project) goes to that window; one about a session
+// goes to the window that holds the session; anything else (older companions)
+// to the main window, as before.
+const label = () => getCurrentWebviewWindow().label;
+const owns = (id: unknown) => typeof id === "string" && terminal.sessions.some((x) => x.id === id);
+const mine = (m: { ws?: unknown; id?: unknown }) =>
+  typeof m.ws === "string" ? label() === m.ws : m.id !== undefined ? owns(m.id) : label() === "main";
 
-void listen<Req>("bridge://ui", (e) => {
-  if (main()) void remote().then((m) => m.handleUi(e.payload));
+void listen<Req & { ws?: string }>("bridge://ui", (e) => {
+  if (mine(e.payload)) void remote().then((m) => m.handleUi(e.payload));
 });
 void listen<string>("bridge://ui-attach", (e) => {
-  if (main()) void remote().then((m) => m.uiRemote.attach(e.payload));
+  if (owns(e.payload)) void remote().then((m) => m.uiRemote.attach(e.payload));
 });
 void listen<string>("bridge://ui-detach", (e) => {
-  if (main()) void remote().then((m) => m.uiRemote.detach(e.payload));
+  if (owns(e.payload)) void remote().then((m) => m.uiRemote.detach(e.payload));
 });
 
 /** A chat row was closed: stop telling phones about it. */

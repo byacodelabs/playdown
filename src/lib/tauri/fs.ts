@@ -71,6 +71,9 @@ export async function isDir(path: string): Promise<boolean> {
 
 /** Read a UTF-8 text file. */
 export async function readFile(path: string): Promise<string> {
+  // A plain read never takes the file's version: only the editor adopts one
+  // (adoptStamp), so a diff or a preview can't make an unseen change "seen".
+  if (!splitRemote(path)) return invoke<string>("read_file", { path });
   return (await readFileStamped(path)).text;
 }
 
@@ -79,7 +82,12 @@ export async function readFile(path: string): Promise<string> {
  *  a save then refuses to overwrite anything newer. */
 export async function readFileStamped(path: string): Promise<{ text: string; stamp: string | null }> {
   const r = splitRemote(path);
-  if (!r) return { text: await invoke<string>("read_file", { path }), stamp: null };
+  if (!r) {
+    // `stamped`: the tablet app answers with the file's version on the
+    // computer; the desktop ignores the flag and returns the text.
+    const v = await invoke<string | { text: string; stamp: string }>("read_file", { path, stamped: true });
+    return typeof v === "string" ? { text: v, stamp: null } : v;
+  }
   return invoke<{ text: string; stamp: string }>("server_read_text", r);
 }
 
@@ -99,7 +107,18 @@ const SAVE_MAX = 10 * 1024 * 1024;
  *  was read throws SaveConflict, unless `force`. */
 export async function writeFile(path: string, contents: string, force = false): Promise<void> {
   const r = splitRemote(path);
-  if (!r) return invoke<void>("write_file", { path, contents });
+  if (!r) {
+    // `force` / `expect` only matter to the tablet app, whose files live on a
+    // computer that checks versions; the desktop ignores them.
+    const v = await invoke<void | { stamp?: string }>("write_file", {
+      path,
+      contents,
+      force,
+      expect: force ? null : (stamps.get(path) ?? null),
+    });
+    if (v && v.stamp) stamps.set(path, v.stamp);
+    return;
+  }
   if (contents.length > SAVE_MAX / 3 && new TextEncoder().encode(contents).length > SAVE_MAX) {
     throw new Error("files over 10 MB can't be saved to a server from here");
   }
@@ -130,18 +149,21 @@ export async function createDir(path: string): Promise<void> {
  *  server. */
 export async function deletePath(path: string): Promise<void> {
   const r = splitRemote(path);
-  if (!r) return invoke<void>("delete_path", { path });
-  await fsReq(r.host, { op: "trash", path: r.path });
+  if (!r) await invoke<void>("delete_path", { path });
+  else await fsReq(r.host, { op: "trash", path: r.path });
   forgetStamps(path);
 }
 
 /** Rename (or move) a file/folder. */
 export async function renamePath(from: string, to: string): Promise<void> {
   const a = splitRemote(from);
-  if (!a) return invoke<void>("rename_path", { from, to });
-  const b = splitRemote(to);
-  if (!b || b.host !== a.host) throw new Error("Can't move files between computers here.");
-  await fsReq(a.host, { op: "rename", from: a.path, to: b.path });
+  if (!a) {
+    await invoke<void>("rename_path", { from, to });
+  } else {
+    const b = splitRemote(to);
+    if (!b || b.host !== a.host) throw new Error("Can't move files between computers here.");
+    await fsReq(a.host, { op: "rename", from: a.path, to: b.path });
+  }
   for (const [k, v] of [...stamps]) {
     if (k === from || k.startsWith(from + "/")) {
       stamps.delete(k);

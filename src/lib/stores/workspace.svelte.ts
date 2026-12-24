@@ -16,6 +16,9 @@ class Workspace {
   isGitRepo = $state(false);
   /** A server folder too big to list whole: the tree shows part of it. */
   truncated = $state(false);
+  /** Why the folder could not be listed (the computer said no), for the tree to
+   *  show as text instead of an empty list. Empty when it listed fine. */
+  error = $state("");
 
   /** The server the folder is on, or null for this computer. */
   get host(): string | null {
@@ -53,6 +56,7 @@ class Workspace {
     this.root = path;
     this.rootName = path.split(/[/\\]/).filter(Boolean).pop() ?? path;
     this.truncated = false;
+    this.error = "";
     try {
       const t = await listTree(path);
       this.tree = t.nodes;
@@ -64,6 +68,7 @@ class Workspace {
     } catch (e) {
       console.error("Failed to list directory:", e);
       this.tree = [];
+      this.error = e instanceof Error ? e.message : String(e);
     } finally {
       this.loading = false;
     }

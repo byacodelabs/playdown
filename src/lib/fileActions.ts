@@ -1,9 +1,10 @@
 import { confirm } from "@tauri-apps/plugin-dialog";
+import { device } from "./device";
 import { ui, type MenuItem } from "./stores/ui.svelte";
 import { workspace } from "./stores/workspace.svelte";
 import { groups } from "./stores/groups.svelte";
 import { copyText } from "./tauri/clipboard";
-import { deletePath, renamePath, importFile, splitRemote } from "./tauri/fs";
+import { deletePath, renamePath, importFile, isDir, splitRemote } from "./tauri/fs";
 import { invoke } from "@tauri-apps/api/core";
 import { isHtml } from "./fileKind";
 import { REVEAL_LABEL, reveal } from "./reveal";
@@ -156,6 +157,35 @@ export function promptRename(path: string) {
   });
 }
 
+/** Touch screens have no drag to move: ask for the folder instead, as a path
+ *  inside the project ("" or "." is the project's top folder). */
+export function promptMove(paths: string[]) {
+  const root = workspace.root;
+  if (!root || !paths.length) return;
+  const here = workspace.relativeOf(parentDir(paths[0]));
+  ui.showPrompt({
+    title: paths.length === 1 ? `Move ${baseName(paths[0])} to folder` : `Move ${paths.length} items to folder`,
+    value: here === "" ? "." : here,
+    placeholder: "e.g. docs/notes  (. = top folder)",
+    confirmLabel: "Move",
+    onSubmit: async (raw) => {
+      ui.closePrompt();
+      const rel = raw.trim().replace(/^\.?\/+|\/+$/g, "");
+      const parts = rel === "." ? [] : rel.split("/").filter(Boolean);
+      if (parts.some((p) => p === ".." || p === ".")) {
+        ui.flash("Use a folder inside the project.");
+        return;
+      }
+      const dest = [root.replace(/\/+$/, ""), ...parts].join("/");
+      if (!(await isDir(dest))) {
+        ui.flash(`There is no folder ${rel || "."} in this project.`);
+        return;
+      }
+      await moveEntries(paths, dest);
+    },
+  });
+}
+
 /** Open the name prompt to create a file or folder inside `dir`. */
 export function promptNewEntry(dir: string, isDir: boolean) {
   ui.showPrompt({
@@ -215,6 +245,7 @@ export function selectionMenuItems(paths: string[]): MenuItem[] {
   const shown = paths.map((p) => splitRemote(p)?.path ?? p);
   return [
     { label: `Copy ${paths.length} Paths`, action: () => copyNoted(shown.join("\n"), `${paths.length} paths`) },
+    ...(device.remote ? [{ label: `Move ${paths.length} Items to…`, action: () => promptMove(paths) }] : []),
     {
       label: `Delete ${paths.length} Items`,
       danger: true,
@@ -222,6 +253,44 @@ export function selectionMenuItems(paths: string[]): MenuItem[] {
       action: () => void deleteEntries(paths),
     },
   ];
+}
+
+/** The biggest file a device may upload (the link carries it as base64). */
+const UPLOAD_MAX = 10 * 1024 * 1024;
+
+/** Pick files on this device (phone or tablet) and copy them into `dir` on
+ *  the computer. A name already taken gets " (1)" and so on. */
+export function uploadFromDevice(dir: string) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.multiple = true;
+  input.onchange = async () => {
+    const files = [...(input.files ?? [])];
+    const done: string[] = [];
+    for (const f of files) {
+      if (f.size > UPLOAD_MAX) {
+        ui.flash(`${f.name} is over 10 MB: not uploaded.`);
+        continue;
+      }
+      try {
+        const data = await new Promise<string>((ok, fail) => {
+          const r = new FileReader();
+          r.onload = () => ok(String(r.result).replace(/^data:[^,]*,/, ""));
+          r.onerror = () => fail(r.error);
+          r.readAsDataURL(f);
+        });
+        await importFile(dir, f.name, data);
+        done.push(f.name);
+      } catch (e) {
+        ui.flash(`Couldn't upload ${f.name}: ${e}`);
+      }
+    }
+    if (done.length) {
+      await workspace.refresh();
+      ui.flash(done.length === 1 ? `Uploaded ${done[0]}` : `Uploaded ${done.length} files`, "ok", 2500);
+    }
+  };
+  input.click();
 }
 
 /** Open a file in the OS default browser (used for .html). */
@@ -244,10 +313,14 @@ export function nodeMenuItems(node: FileNode): MenuItem[] {
     { label: "New Folder…", action: () => promptNewEntry(dir, true) },
     { label: "Delete", danger: true, separator: true, action: () => void deleteEntries([node.path]) },
   ];
-  if (!splitRemote(node.path)) {
+  // "Reveal" opens the computer's file manager: nothing to show on a device.
+  if (!splitRemote(node.path) && !device.remote) {
     items.unshift({ label: REVEAL_LABEL, action: () => reveal(node.path) });
   }
-  if (!node.is_dir && isHtml(node.path) && !splitRemote(node.path)) {
+  if (device.remote) {
+    items.splice(3, 0, { label: "Move to…", action: () => promptMove([node.path]) });
+    items.splice(6, 0, { label: "Upload from this device…", action: () => uploadFromDevice(dir) });
+  } else if (!node.is_dir && isHtml(node.path) && !splitRemote(node.path)) {
     items.unshift({ label: "Open in Browser", action: () => openInBrowser(node.path) });
   }
   if (!node.is_dir) {

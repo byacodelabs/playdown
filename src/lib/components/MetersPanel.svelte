@@ -12,6 +12,7 @@
     type Account,
     type QuotaRow,
     type QuotaWin,
+    meterOptions,
   } from "../stores/meters.svelte";
   import { pct, gib, tokens, age, until, elapsed, health, bytes, cpuShare } from "../meters/format";
   import { canLogin, folderTag, homeShort, loginCommand } from "../meters/accounts";
@@ -434,6 +435,7 @@
     <div class="mt-note">Only your own processes. ✕ asks once more before it ends one.</div>
   {/if}
 
+  {#if meterOptions.accounts}
   <div class="mt-section mt-section-row">
     <span>Accounts</span>
     <span class="mt-links">
@@ -446,6 +448,7 @@
   {:else if !meters.accounts.length}
     <div class="mt-note">No account connected. Connect your agents in Settings to see their plan limits here.</div>
     <button class="btn-primary mt-cta" onclick={manage}>Connect in Settings</button>
+  {/if}
   {/if}
   <!-- One card per connected account: its plan limits, then (Claude Code)
        the terminals that report to it. -->

@@ -1,0 +1,189 @@
+name: Android
+
+# Build the Android app (mobile/): an APK for phones and tablets.
+#
+#   - Pull requests and pushes that touch the app: build only (catches a
+#     broken build; the APK is kept as an unsigned artifact for 7 days).
+#   - A tag mobile-vX.Y.Z: build, sign with the release key, and publish a
+#     GitHub pre-release with the APK (never marked "latest": that stays the
+#     desktop release).
+#   - Run by hand (Actions > Android > Run workflow): build and sign, no release.
+#
+# Signing secrets (Settings > Secrets > Actions):
+#   ANDROID_KEYSTORE_BASE64   base64 of the release .jks
+#   ANDROID_KEYSTORE_PASSWORD its password (store and key use the same one)
+# Without them the `sign` job signs with a throwaway debug key and says so.
+#
+# Token and secrets: the `build` job runs third-party code (npm packages,
+# vite plugins, cargo build scripts, Gradle plugins), so it gets a read-only
+# token and no secrets. Only `sign` sees the keystore, and it runs nothing but
+# the Android SDK's own apksigner. Only `release` can write, and it runs
+# nothing but the GitHub CLI.
+on:
+  push:
+    tags:
+      - "mobile-v*"
+    branches:
+      - main
+    paths:
+      - "mobile/**"
+      - "src/**"
+      - "vite.tablet.config.ts"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "mobile/**"
+      - "src/**"
+      - "vite.tablet.config.ts"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            mobile/pnpm-lock.yaml
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "./mobile/src-tauri -> target"
+          key: android
+
+      # The app's front end is the desktop one built for tablets (dist-tablet),
+      # so the desktop's packages are needed too.
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      # ubuntu-latest ships JDK 17 and the Android SDK + NDK; use those.
+      - name: Build the APK (unsigned)
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cd mobile
+          UNSIGNED_ONLY=1 scripts/build-apk.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk-unsigned
+          path: mobile/playdown-mobile-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/mobile-v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk-unsigned
+
+      - name: Sign
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VERSION: ${{ startsWith(github.ref, 'refs/tags/mobile-v') && github.ref_name || 'dry-run' }}
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          out="playdown-${VERSION#mobile-}.apk"
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KS_PASS" ]; then
+            ks="$RUNNER_TEMP/release.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$ks"
+            "$BT/apksigner" sign --ks "$ks" --ks-pass env:KS_PASS --out "$out" playdown-mobile-unsigned.apk
+            rm -f "$ks"
+          else
+            if [[ "$VERSION" == mobile-v* ]]; then
+              echo "::error::No signing secrets: a release must be signed with the release key."
+              exit 1
+            fi
+            echo "::warning::No signing secrets: signed with a throwaway debug key. Do not hand this build out."
+            keytool -genkeypair -keystore "$RUNNER_TEMP/debug.jks" -storepass android -keypass android \
+              -alias debug -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            "$BT/apksigner" sign --ks "$RUNNER_TEMP/debug.jks" --ks-pass pass:android --out "$out" playdown-mobile-unsigned.apk
+          fi
+          "$BT/apksigner" verify --print-certs "$out" | sed -n 1,3p
+          sha256sum "$out" > "$out.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apk
+          path: playdown-*.apk*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/mobile-v')
+    needs: sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk
+          path: assets
+
+      - name: Publish a pre-release with the APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          id=$(gh api "repos/$REPO/releases?per_page=100" \
+                 --jq ".[] | select(.tag_name==\"$TAG\") | .id" | sed -n 1p)
+          if [ -z "$id" ]; then
+            id=$(gh api --method POST "repos/$REPO/releases" \
+                   -f tag_name="$TAG" -f name="Playdown for Android ${TAG#mobile-}" \
+                   -f body="Install the APK on an Android phone or tablet, then pair it from Playdown on your computer: Settings ▸ Remote ▸ Pair a phone or tablet." \
+                   -F draft=true -F prerelease=true --jq .id)
+          fi
+          for f in assets/*; do
+            name=$(basename "$f")
+            old=$(gh api "repos/$REPO/releases/$id/assets?per_page=100" \
+                    --jq ".[] | select(.name==\"$name\") | .id" | sed -n 1p)
+            if [ -n "$old" ]; then
+              gh api --method DELETE "repos/$REPO/releases/assets/$old" >/dev/null
+            fi
+            gh api --method POST \
+              "https://uploads.github.com/repos/$REPO/releases/$id/assets?name=$name" \
+              -H "Content-Type: application/octet-stream" \
+              --input "$f" --jq '"uploaded " + .name'
+          done
+          gh api --method PATCH "repos/$REPO/releases/$id" \
+            -F draft=false -F prerelease=true -F make_latest=false --jq '"published: " + .html_url'

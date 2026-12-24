@@ -133,13 +133,19 @@ class GroupsStore {
       }
       const yes = "Replace";
       const no = "Use the server's";
-      const pick = await message(`${e.message}\n\nReplace it with your version, or drop your changes and load the server's?`, {
-        title: "Save",
-        kind: "warning",
-        buttons: { yes, no, cancel: "Cancel" },
-      });
+      const compare = "Compare first";
+      const pick = await message(
+        `${e.message}\n\nReplace it with your version, or drop your changes and load the server's? ` +
+          `"Compare first" keeps your changes unsaved and shows both side by side; save again when you've decided.`,
+        {
+          title: "Save",
+          kind: "warning",
+          buttons: { yes, no, cancel: compare },
+        },
+      );
       if (pick === yes || pick === "Yes") return this.saveNow(path, true);
-      if (pick === no || pick === "No") await this.reloadFromDisk(path, true);
+      if (pick === no || pick === "No") return this.reloadFromDisk(path, true);
+      if (pick === compare) this.openChangesDiff(path);
     }
   }
 
@@ -307,6 +313,12 @@ class GroupsStore {
   /** Open a side-by-side compare of two files in a virtual tab. */
   openDiff(left: string, right: string) {
     this.openVirtual(`diff://${left}\u001f${right}`, `${baseName(left)} ↔ ${baseName(right)}`);
+  }
+
+  /** Your unsaved edits next to the file as it is now on disk (or on the
+   *  server): the left side reads the file, the right side the live buffer. */
+  openChangesDiff(path: string) {
+    this.openVirtual(`diff://${path}\u001f${path}`, `${baseName(path)} (your changes)`);
   }
 
   /** Open a diff of a file against its committed HEAD version. */

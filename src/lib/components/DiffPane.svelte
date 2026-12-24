@@ -43,8 +43,12 @@
 
   const spec = $derived(parseVirtual(path));
   const base = (p: string) => p.split(/[/\\]/).filter(Boolean).pop() ?? p;
-  const leftLabel = $derived(spec ? (spec.git ? `${base(spec.left)} @ HEAD` : base(spec.left)) : "");
-  const rightLabel = $derived(spec ? (spec.git ? "Working copy" : base(spec.right)) : "");
+  // Same file on both sides: the saved file against the unsaved buffer.
+  const changes = $derived(!!spec && !spec.git && spec.left === spec.right);
+  const leftLabel = $derived(
+    spec ? (spec.git ? `${base(spec.left)} @ HEAD` : changes ? `${base(spec.left)} as saved now` : base(spec.left)) : "",
+  );
+  const rightLabel = $derived(spec ? (spec.git ? "Working copy" : changes ? "Your edits" : base(spec.right)) : "");
 
   onMount(async () => {
     if (!spec) {
