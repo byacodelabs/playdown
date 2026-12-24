@@ -195,8 +195,7 @@
   function openTyped() {
     const root = folderText.trim();
     if (!root) return;
-    if (link.viewOnly) openProject({ name: folderName(root), root });
-    else void openOnComputer(root);
+    void openOnComputer(root);
   }
   function browseTyped() {
     const root = folderText.trim();
@@ -481,7 +480,9 @@
       {/if}
       </div>
       <div class="side-col">
-      {#if closed.length}
+      <!-- A look-only device reads only inside the folders open in Playdown (the
+           list on the left): no recent folders, no typed path. -->
+      {#if closed.length && !link.viewOnly}
         <h3 class="md-subhead">Recently open</h3>
         <div class="grid">
           {#each closed as p (p.root)}
@@ -496,32 +497,28 @@
               </div>
               <div class="actions">
                 <button class="md-btn outlined md-state" disabled={link.state !== "up"} onclick={() => openProject({ name: p.name, root: p.root })}>Browse files</button>
-                {#if !link.viewOnly}
-                  <button class="md-btn tonal md-state" disabled={!!opening || link.state !== "up"} onclick={() => openOnComputer(p.root)}>
-                    <Icon name="launch" />{opening === p.root ? "Opening…" : "Open on the computer"}
-                  </button>
-                {/if}
+                <button class="md-btn tonal md-state" disabled={!!opening || link.state !== "up"} onclick={() => openOnComputer(p.root)}>
+                  <Icon name="launch" />{opening === p.root ? "Opening…" : "Open on the computer"}
+                </button>
               </div>
             </div>
           {/each}
         </div>
       {/if}
+      {#if !link.viewOnly}
       <h3 class="md-subhead">Another folder</h3>
       <div class="md-card another">
         <label class="md-field"><input bind:value={folderText} placeholder="/Users/me/project" autocapitalize="off" autocorrect="off" onkeydown={(e) => e.key === "Enter" && openTyped()} /><span>Folder on the computer</span></label>
-        <p class="md-body help">
-          {link.viewOnly
-            ? "This device is view-only: it can browse a folder but not open a window on the computer."
-            : "“Open on the computer” opens a Playdown window there, with its own terminals. “Browse files” only reads the folder."}
-        </p>
+        <p class="md-body help">“Open on the computer” opens a Playdown window there, with its own terminals. “Browse files” only reads the folder.</p>
         {#if openErr}<p class="err">{openErr}</p>{/if}
         <div class="actions">
-          {#if !link.viewOnly}<button class="md-btn outlined md-state" disabled={!folderText.trim() || link.state !== "up"} onclick={browseTyped}>Browse files</button>{/if}
+          <button class="md-btn outlined md-state" disabled={!folderText.trim() || link.state !== "up"} onclick={browseTyped}>Browse files</button>
           <button class="md-btn filled md-state" disabled={!folderText.trim() || link.state !== "up" || !!opening} onclick={openTyped}>
-            {opening && opening === folderText.trim() ? "Opening…" : link.viewOnly ? "Browse" : "Open on the computer"}
+            {opening && opening === folderText.trim() ? "Opening…" : "Open on the computer"}
           </button>
         </div>
       </div>
+      {/if}
       </div>
       </div>
     </div>

@@ -28,6 +28,7 @@ import {
 } from "@codemirror/language";
 import { githubDark, githubDimmed, githubLight } from "./githubTheme";
 import type { Theme } from "../types";
+import { device } from "../device";
 import { frontmatterExtension } from "./frontmatter";
 
 /** Swappable theme so dark/light can change without rebuilding the editor. */
@@ -112,6 +113,8 @@ export function createEditor(opts: EditorOptions): EditorView {
       syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
       languageExtensions(opts.language),
       EditorView.lineWrapping,
+      // A device the computer let look only: the text can be read and selected, not changed.
+      ...(device.readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []),
       search({ top: true }),
       appKeymap,
       keymap.of([

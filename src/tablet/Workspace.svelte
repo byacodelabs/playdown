@@ -15,6 +15,7 @@
   import { untrack, onMount, onDestroy } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { link } from "../remote/link.svelte";
+  import { device } from "../lib/device";
   import { workspace } from "../lib/stores/workspace.svelte";
   import { groups } from "../lib/stores/groups.svelte";
   import { settings } from "../lib/stores/settings.svelte";
@@ -41,6 +42,10 @@
   type PhoneTab = "sessions" | "files" | "meters";
   let ptab = $state<PhoneTab>("sessions");
   let sessionOpen = $state(false);
+  // What the computer let this device do (`hello.view_only`): editors open read-only.
+  $effect(() => {
+    device.readOnly = link.viewOnly;
+  });
   // Opened from a notification: show the session it was about.
   $effect(() => {
     if (project.session) untrack(() => (ptab = "sessions"));
@@ -242,7 +247,7 @@
           <div class="md-topbar p-fhead">
             <button class="md-icon-btn lead" onclick={closeEditor} aria-label="Back to files" title="Back to files"><Icon name="back" /></button>
             <b class="md-title">{tabName(groups.activeTab)}</b>
-            <button class="md-btn text md-state" onclick={() => void groups.saveActive()}>Save</button>
+            {#if !link.viewOnly}<button class="md-btn text md-state" onclick={() => void groups.saveActive()}>Save</button>{/if}
           </div>
           <div class="p-editor">
             {#if ready && groups.layout}<Layout node={groups.layout} />{/if}
