@@ -115,11 +115,18 @@ class Settings {
   bridgeSocket = $state<string | null>(null);
   /** Extra CLI args for the supervised companion (e.g. --telegram …). */
   remoteArgs = $state("");
+  /** The companion also answers on https://<machine>.<tailnet>.ts.net, set
+   *  up through Tailscale. Browsers are paired there (Settings ▸ Devices). */
+  remoteHttps = $state(false);
+  /** The person was told once what turning that on makes public. */
+  remoteHttpsAck = $state(false);
   /** Ready info from the running companion (not persisted). */
   companion = $state<{
     urls: { url: string; kind: string; qr: string | null }[];
     /** Its version, from the ready line ("0.3.0"); null if it did not say. */
     version: string | null;
+    /** What it can do beyond the one-time link: "https", "pairing", "apps". */
+    features: string[];
   } | null>(null);
   /** Remote is on but the companion binary isn't installed (bridge-only). */
   companionMissing = $state(false);
@@ -188,6 +195,8 @@ class Settings {
       if (typeof voiceLang === "string" && voiceLang) this.voiceLang = voiceLang;
       const remoteArgs = await store.get<string>("remoteArgs");
       if (typeof remoteArgs === "string") this.remoteArgs = remoteArgs;
+      this.remoteHttps = (await store.get<boolean>("remoteHttps")) === true;
+      this.remoteHttpsAck = (await store.get<boolean>("remoteHttpsAck")) === true;
       // One flag since v0.14; migrate the two legacy toggles (bridge/phone).
       const remoteAccess = await store.get<boolean>("remoteAccess");
       const legacyBridge = await store.get<boolean>("remoteBridge");
@@ -424,11 +433,29 @@ class Settings {
     // Not a restart by default: the running companion is reused, so every
     // window shows the same (still valid) QR.
     const line = await invoke<string>("remote_companion_start", {
-      extraArgs: this.remoteArgs.trim() || null,
+      extraArgs: this.companionArgs(),
       restart,
     });
     const ready = JSON.parse(line);
-    this.companion = { urls: ready.urls ?? [], version: ready.version ?? null };
+    this.companion = { urls: ready.urls ?? [], version: ready.version ?? null, features: featuresOf(ready) };
+  }
+
+  /** What the companion is started with. A companion from before `--https`
+   *  ignores the flag. */
+  private companionArgs(): string | null {
+    return [this.remoteHttps ? "--https" : "", this.remoteArgs.trim()].filter(Boolean).join(" ") || null;
+  }
+
+  /** Take the companion's HTTPS address out of Tailscale again. The companion
+   *  leaves it there when it stops (so a restart keeps the address), which
+   *  makes this the one step that removes it. Run it only after the companion
+   *  that would put it back is gone. `args`: what that companion ran with. */
+  private async httpsOff(args: string | null) {
+    try {
+      await invoke<string>("remote_https_off", { args });
+    } catch (e) {
+      throw new Error(`The HTTPS address is still set up in Tailscale: ${e}`);
+    }
   }
 
   async setRemoteAccess(v: boolean) {
@@ -438,6 +465,10 @@ class Settings {
       await this.persist("remoteAccess", true);
       await this.tryStartCompanion(); // may throw AFTER persisting — bridge is up either way
     } else {
+      // Remote access off takes the HTTPS address away as well. The setting
+      // stays, so turning Remote access on again brings the same address back.
+      const hadHttps = this.remoteHttps && !!this.companion?.features.includes("https");
+      const args = this.companionArgs();
       this.remoteAccess = false;
       this.companion = null;
       this.companionMissing = false;
@@ -446,15 +477,43 @@ class Settings {
       await invoke("bridge_stop").catch(() => {});
       this.bridgeSocket = null;
       await this.persist("remoteAccess", false);
+      if (hadHttps) await this.httpsOff(args);
     }
   }
 
   async setRemoteArgs(v: string) {
+    const before = this.companionArgs();
+    // Another port with HTTPS on: the address of the old port would stay in
+    // Tailscale and take one of its few HTTPS ports. Remove it first, so the
+    // new one can have the same address.
+    const moved = this.remoteHttps && portOf(v) !== portOf(this.remoteArgs);
     this.remoteArgs = v;
     await this.persist("remoteArgs", v);
     // Apply live: the start command has restart semantics.
     if (this.remoteAccess && this.companion) {
-      await this.tryStartCompanion(true);
+      if (moved && this.companion.features.includes("https")) {
+        await invoke("remote_companion_stop").catch(() => {});
+        await this.httpsOff(before).catch((e) => console.error(e));
+        await this.tryStartCompanion();
+      } else {
+        await this.tryStartCompanion(true);
+      }
+    }
+  }
+
+  /** Turn the HTTPS address on or off. Off also removes it from Tailscale. */
+  async setRemoteHttps(v: boolean) {
+    const before = this.companionArgs();
+    const running = this.remoteAccess && !!this.companion;
+    this.remoteHttps = v;
+    if (v) this.remoteHttpsAck = true;
+    await this.persist("remoteHttps", v);
+    if (v) await this.persist("remoteHttpsAck", true);
+    try {
+      if (running) await this.tryStartCompanion(true);
+    } finally {
+      // Also when the restart failed: the old companion is stopped by then.
+      if (!v && running) await this.httpsOff(before);
     }
   }
 
@@ -565,6 +624,21 @@ class Settings {
 
 export const settings = new Settings();
 
+/** `features` of a `ready` line, as a list of words. */
+function featuresOf(ready: { features?: unknown }): string[] {
+  return Array.isArray(ready.features) ? ready.features.filter((f): f is string => typeof f === "string") : [];
+}
+
+/** The port in the companion's arguments, read as the companion reads it. */
+function portOf(args: string): number {
+  const words = args.trim().split(/\s+/);
+  let port = 7423;
+  words.forEach((w, i) => {
+    if (w === "--port") port = Number.parseInt(words[i + 1] ?? "", 10) || 7423;
+  });
+  return port;
+}
+
 // The companion re-announces its addresses when Tailscale or Wi-Fi comes up
 // after it started, and Playdown reports when it exits on its own - so the QR
 // in every window stays one that actually works.
@@ -572,7 +646,12 @@ void listen<string>("remote://companion", (e) => {
   if (!settings.remoteAccess) return;
   try {
     const next = JSON.parse(e.payload);
-    settings.companion = { urls: next.urls ?? [], version: next.version ?? settings.companion?.version ?? null };
+    settings.companion = {
+      urls: next.urls ?? [],
+      version: next.version ?? settings.companion?.version ?? null,
+      // An address line does not repeat them.
+      features: settings.companion?.features ?? [],
+    };
   } catch {
     /* malformed line - keep the last good QR */
   }

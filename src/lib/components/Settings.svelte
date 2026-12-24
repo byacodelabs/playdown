@@ -14,6 +14,7 @@
   import { ui } from "../stores/ui.svelte";
   import PairDevice from "./PairDevice.svelte";
   import PairedDevices from "./PairedDevices.svelte";
+  import { pairing } from "../stores/pairing.svelte";
   import { meters, type Provider, type QuotaAuth } from "../stores/meters.svelte";
   import { terminal } from "../stores/terminal.svelte";
   import { appUpdate } from "../stores/appUpdate.svelte";
@@ -422,6 +423,37 @@
   }
 
   let pairOpen = $state(false);
+  // What the running companion can do. One from before pairing has no list.
+  const canPair = $derived(!!settings.companion?.features.includes("pairing"));
+  const canHttps = $derived(!!settings.companion?.features.includes("https"));
+  const canApps = $derived(!!settings.companion?.features.includes("apps"));
+  // A companion that just (re)started says its HTTPS state and its devices
+  // when asked. One that cannot pair never reads what is written to it.
+  $effect(() => {
+    if (tab === "devices" && canPair) void pairing.refresh();
+  });
+  let httpsBusy = $state(false);
+  let httpsError = $state("");
+  async function setHttps(v: boolean) {
+    if (httpsBusy || v === settings.remoteHttps) return;
+    httpsError = "";
+    if (v && !settings.remoteHttpsAck) {
+      const { confirm } = await import("@tauri-apps/plugin-dialog");
+      const ok = await confirm(
+        "This computer's Tailscale name will be listed in the public certificate log, for good. The address itself can only be opened from your own tailnet.",
+        { title: "Turn on HTTPS?", kind: "warning", okLabel: "Turn on" },
+      );
+      if (!ok) return;
+    }
+    httpsBusy = true;
+    try {
+      await settings.setRemoteHttps(v);
+    } catch (e) {
+      httpsError = e instanceof Error ? e.message : String(e);
+    } finally {
+      httpsBusy = false;
+    }
+  }
 
   let qrTab = $state(0);
   // The address list can shrink while open (Wi-Fi drops): don't point past it.
@@ -1158,7 +1190,7 @@
       {/if}
       {#if settings.remoteAccess && settings.companion}
         <p class="muted small">
-          Phones and tablets with the Playdown app are paired in
+          To let a phone or tablet in without a new link each time, pair it in
           <button class="link-btn" onclick={() => (tab = "devices")}>Devices</button>.
         </p>
       {/if}
@@ -1203,20 +1235,16 @@
     {#if tab === "devices"}
     <section>
       <div class="section-head">
-        <h3>Phones &amp; tablets</h3>
-        {#if settings.remoteAccess && settings.companion}
-          <button class="btn-primary" onclick={() => (pairOpen = true)}>Pair a phone or tablet…</button>
+        <h3>Devices</h3>
+        {#if settings.remoteAccess && canPair}
+          <button class="btn-primary" onclick={() => (pairOpen = true)}>Pair a device…</button>
         {/if}
       </div>
       <p class="muted small">
-        For the Playdown app (Android). Each device is paired once and then opens this computer
-        from its app, over Tailscale or the same Wi-Fi.
+        A paired phone or tablet opens this computer without a new link: a browser on the HTTPS
+        address, the Playdown app over Tailscale or Wi-Fi. It is paired once and stays until you
+        remove it here.
       </p>
-      <ol class="muted small dev-steps">
-        <li>Press <b>Pair a phone or tablet…</b> here.</li>
-        <li>In the app: <b>Add a computer</b>, then scan the QR code (or type the address and code).</li>
-        <li>Approve here when both screens show the same six digits, and choose full access or view only.</li>
-      </ol>
       {#if !settings.remoteAccess}
         <p class="muted small">
           Pairing needs Remote access.
@@ -1227,14 +1255,53 @@
           Pairing needs the playdown-remote companion running.
           <button class="link-btn" onclick={() => (tab = "remote")}>See Remote</button>
         </p>
+      {:else if !canPair}
+        <p class="muted small">
+          This playdown-remote cannot pair devices yet.
+          <button class="link-btn" onclick={() => (tab = "remote")}>Update it in Remote</button>
+        </p>
       {:else}
+        {#if canHttps}
+          <div class="setting-row">
+            <span>HTTPS via Tailscale <span class="muted-inline">(what a browser is paired on)</span></span>
+            <div class="seg">
+              <button class:on={settings.remoteHttps} disabled={httpsBusy} onclick={() => setHttps(true)}>On</button>
+              <button class:on={!settings.remoteHttps} disabled={httpsBusy} onclick={() => setHttps(false)}>Off</button>
+            </div>
+          </div>
+          {#if httpsError}
+            <p class="muted small phone-error">{httpsError}</p>
+          {/if}
+          {#if !settings.remoteHttps}
+            <p class="muted small">
+              One address that works at home and away. Needs Tailscale on this computer and on the
+              phone.
+            </p>
+          {:else if pairing.https?.state === "ready" && pairing.https.url}
+            {@const url = pairing.https.url}
+            <p class="muted small qr-url">
+              <code>{url}</code>
+              <button class="btn-secondary" onclick={() => copyFor("https", url)}>{copied === "https" ? "Copied" : "Copy"}</button>
+            </p>
+            <p class="muted small">
+              On the phone, Tailscale must be on, with "Use Tailscale DNS settings" enabled. The address
+              stays set up when Playdown is closed, and is removed when this or Remote access is turned
+              off.
+            </p>
+          {:else if pairing.https?.state === "error"}
+            <p class="muted small phone-error">{pairing.https.error}</p>
+            {#if pairing.https.hint}<p class="muted small">{pairing.https.hint}</p>{/if}
+          {:else}
+            <p class="muted small">Setting up the address…</p>
+          {/if}
+        {/if}
         <div class="section-head dev-paired">
           <h3>Paired</h3>
         </div>
-        <PairedDevices />
+        <PairedDevices canSetAccess={canApps} />
         <p class="muted small">
-          A paired device keeps working after you restart this computer; revoke it here to cut it
-          off. The browser link in Remote still works on its own.
+          A paired device keeps working after you restart this computer. The one-time link in Remote
+          still works on its own.
         </p>
       {/if}
     </section>

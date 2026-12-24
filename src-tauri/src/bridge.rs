@@ -167,14 +167,6 @@ pub struct BridgeHub {
     /// Broadcasts the id of a connection the user asked to drop; the matching
     /// serve_client task says goodbye and closes.
     kick_tx: broadcast::Sender<u64>,
-    /// Lines for companions that declared the `pair` capability: what the person
-    /// decided in Settings (open a pairing window, approve, revoke...).
-    pair_tx: broadcast::Sender<String>,
-    /// The paired-device list the companion last reported, for Settings.
-    devices: Mutex<serde_json::Value>,
-    /// Settings has a pairing dialog open. A pairing request that arrives when it
-    /// does not is ignored: only a person looking at the dialog can approve.
-    pairing: std::sync::atomic::AtomicBool,
 }
 
 impl Default for BridgeHub {
@@ -191,9 +183,6 @@ impl Default for BridgeHub {
             clients: Mutex::new(HashMap::new()),
             next_client_id: AtomicU64::new(1),
             kick_tx: broadcast::channel(16).0,
-            pair_tx: broadcast::channel(16).0,
-            devices: Mutex::new(json!([])),
-            pairing: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -637,78 +626,6 @@ pub fn bridge_stop(hub: State<Hub>) {
     }
 }
 
-// ---- pairing a phone or tablet ------------------------------------------------
-//
-// The companion owns the pairing window and the device list; these commands are
-// the person's side of it: open a window, approve or deny a request, revoke.
-
-fn pair_line(hub: &Hub, ev: serde_json::Value) -> Result<(), String> {
-    hub.pair_tx.send(ev.to_string()).map(|_| ()).map_err(|_| {
-        "No companion that can pair devices is connected. Turn Remote access on and update playdown-remote.".to_string()
-    })
-}
-
-fn short_id(id: &str) -> Result<&str, String> {
-    if id.is_empty() || id.len() > 64 { Err("bad device id".into()) } else { Ok(id) }
-}
-
-/// Ask the companion for a one-time code (answered by `bridge://pair` `pair_code`).
-#[tauri::command]
-pub fn pair_open(hub: State<Hub>) -> Result<(), String> {
-    pair_line(&hub, json!({ "ev": "pair_open" }))?;
-    hub.pairing.store(true, Ordering::Relaxed);
-    Ok(())
-}
-
-/// Close the pairing window (the dialog was closed or cancelled).
-#[tauri::command]
-pub fn pair_cancel(hub: State<Hub>) {
-    hub.pairing.store(false, Ordering::Relaxed);
-    let _ = pair_line(&hub, json!({ "ev": "pair_cancel" }));
-}
-
-/// Answer a pairing request. `access` is "full" or "view" (anything else is view).
-#[tauri::command]
-pub fn pair_decide(hub: State<Hub>, pid: u64, approve: bool, access: String) -> Result<(), String> {
-    if !hub.pairing.load(Ordering::Relaxed) {
-        return Err("no pairing dialog is open".into());
-    }
-    let access = if access == "full" { "full" } else { "view" };
-    pair_line(&hub, json!({ "ev": "pair_decision", "pid": pid, "approve": approve, "access": access }))
-}
-
-#[tauri::command]
-pub fn device_revoke(hub: State<Hub>, id: String) -> Result<(), String> {
-    pair_line(&hub, json!({ "ev": "device_revoke", "id": short_id(&id)? }))
-}
-
-#[tauri::command]
-pub fn device_rename(hub: State<Hub>, id: String, name: String) -> Result<(), String> {
-    let name: String = name.chars().filter(|c| !c.is_control()).take(48).collect();
-    pair_line(&hub, json!({ "ev": "device_rename", "id": short_id(&id)?, "name": name }))
-}
-
-/// The paired devices as last reported; also asks the companion for a fresh list.
-#[tauri::command]
-pub fn devices_get(hub: State<Hub>) -> serde_json::Value {
-    let _ = pair_line(&hub, json!({ "ev": "devices_get" }));
-    hub.devices.lock().unwrap().clone()
-}
-
-/// Ends a pairing dialog's wait if the companion that was serving it goes away.
-struct PairGuard {
-    hub: Hub,
-    app: tauri::AppHandle,
-}
-
-impl Drop for PairGuard {
-    fn drop(&mut self) {
-        if self.hub.pairing.swap(false, Ordering::Relaxed) {
-            let _ = self.app.emit("bridge://pair", json!({ "op": "pair_end", "reason": "companion_gone" }));
-        }
-    }
-}
-
 /// The folder a device asked to open: an existing absolute directory, as the
 /// computer spells it (symlinks resolved, so "already open" compares equal).
 fn workspace_folder(path: Option<&str>) -> Result<String, String> {
@@ -857,11 +774,6 @@ async fn serve_client(
     // this companion may run (rpc.rs). A companion that did not ask never can.
     let mut caps_rpc = false;
     let mut rpc_view_only = true;
-    // Set by `hello` (caps: ["pair"]): this companion can pair devices, and gets
-    // the person's decisions from Settings.
-    let mut caps_pair = false;
-    let mut pair_guard: Option<PairGuard> = None;
-    let mut pair_rx = hub.pair_tx.subscribe();
     // Replies of finished calls, written back by this loop. At most a few run
     // at once per companion, so a flood from one device cannot starve the rest.
     let (rpc_tx, mut rpc_rx) = tokio::sync::mpsc::channel::<String>(64);
@@ -922,10 +834,6 @@ async fn serve_client(
                         }
                         let has_cap = |name: &str| req["caps"].as_array().is_some_and(|a| a.iter().any(|c| c == name));
                         caps_rpc = has_cap("rpc");
-                        caps_pair = has_cap("pair");
-                        if caps_pair && pair_guard.is_none() {
-                            pair_guard = Some(PairGuard { hub: hub.clone(), app: app.clone() });
-                        }
                         // Absent means view-only: writes need an explicit `view_only: false`.
                         rpc_view_only = req["view_only"].as_bool().unwrap_or(true);
                         let wants_ui = has_cap("claude-ui");
@@ -1012,25 +920,6 @@ async fn serve_client(
                         let why = if caps_rpc { "request too large" } else { "rpc not enabled for this connection" };
                         let ev = crate::rpc::reply(&req["rid"], &req["cid"], Err(why.into()));
                         write.write_all(format!("{ev}\n").as_bytes()).await?;
-                    }
-                    // Pairing (capability `pair`): the companion reports a code, a
-                    // request, the end of a window and the device list. Settings
-                    // shows them; a request nobody asked for is dropped.
-                    "pair_code" | "pair_request" | "pair_end" | "devices" if caps_pair && line.len() <= 256 * 1024 => {
-                        match req["op"].as_str().unwrap_or("") {
-                            "devices" => {
-                                *hub.devices.lock().unwrap() = req["devices"].clone();
-                                let _ = app.emit("bridge://pair", &req);
-                            }
-                            "pair_end" => {
-                                hub.pairing.store(false, Ordering::Relaxed);
-                                let _ = app.emit("bridge://pair", &req);
-                            }
-                            _ if hub.pairing.load(Ordering::Relaxed) => {
-                                let _ = app.emit("bridge://pair", &req);
-                            }
-                            _ => {}
-                        }
                     }
                     "sessions" => {
                         let ev = sessions_event(&hub.all_sessions(), caps_ui);
@@ -1133,11 +1022,6 @@ async fn serve_client(
             }
             Some(done) = rpc_rx.recv() => {
                 write.write_all(format!("{done}\n").as_bytes()).await?;
-            }
-            Ok(line) = pair_rx.recv() => {
-                if caps_pair {
-                    write.write_all(format!("{line}\n").as_bytes()).await?;
-                }
             }
             out = output_rx.recv() => {
                 match out {

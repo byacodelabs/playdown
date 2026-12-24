@@ -13,7 +13,7 @@ status) to companion processes — e.g. [`playdown-remote`](https://github.com/z
 
 | op | fields | effect |
 |---|---|---|
-| `hello` | `v` (int), `name`?, `version`?, `pid`?, `caps`? | handshake; server replies `hello`. The optional fields identify the companion in Playdown's Settings. `caps` (string list) opts in to extensions: `"claude-ui"` (see [Chat-UI sessions](#chat-ui-sessions-capability-claude-ui)), `"rpc"` and `"pair"` (see [Commands for a device](#commands-for-a-device-capability-rpc) and [Pairing](#pairing-capability-pair)). `view_only` (bool) says whether the devices behind this companion may write; absent means they may not. |
+| `hello` | `v` (int), `name`?, `version`?, `pid`?, `caps`? | handshake; server replies `hello`. The optional fields identify the companion in Playdown's Settings. `caps` (string list) opts in to extensions: `"claude-ui"` (see [Chat-UI sessions](#chat-ui-sessions-capability-claude-ui)), `"rpc"` (see [Commands for a device](#commands-for-a-device-capability-rpc)). `view_only` (bool) says whether the devices behind this companion may write; absent means they may not. |
 | `status` | `viewers` (int) | how many devices this companion is serving; shown in Settings |
 | `sessions` | — | server replies a `sessions` snapshot |
 | `attach` | `id` | server replies `scrollback` for that session (~64KB replay) |
@@ -106,33 +106,13 @@ Playdown → companion: `{ "ev": "rpc_result", "rid", "cid", "ok": true, "result
 
 `workspace_open` (`path`, a write): open that folder as a new Playdown window, like File ▸ New Window and then opening the folder. Returns `{ ws, existing: false }`, or `{ ws, existing: true }` when a window already has that folder (paths compared after resolving symlinks). The path must be an existing absolute directory. The window then shows up in `workspaces` once it has loaded its folder.
 
-## Pairing (capability `pair`)
+## Paired devices
 
-How a phone or tablet becomes a *paired device*: a one-time code, shown as a QR in Settings, approved by a person on the computer. The companion owns the pairing window and the device list (`~/.playdown/devices.json`, only token hashes); Playdown is where a person decides. On this capability the usual roles are swapped for the lines that carry those decisions: Playdown sends `ev` lines, the companion answers with `op` lines.
+Pairing is not part of this protocol. The companion owns the pairing window and the device list, and a device talks to the companion only: this socket never carries a pairing code, a device's key, or the list.
 
-Playdown → companion (only to companions that declared `pair`):
+For `playdown-remote`, the companion Playdown starts itself, Settings ▸ Devices is the person's side of it. Playdown talks to that one process over its stdin and stdout, in JSON lines: `pair`, `decide`, `access`, `revoke`, `rename` one way, `pairing`, `request`, `devices` the other. Both are in the playdown-remote README: "Supervisor protocol" for those lines, and "For apps" for what a native app does to pair and to connect (`GET /info`, `POST /pair`, `GET /ws?dt=<token>`).
 
-| ev | fields | effect |
-|---|---|---|
-| `pair_open` | - | start a window: a new single-use code, valid 5 minutes |
-| `pair_cancel` | - | close the window |
-| `pair_decision` | `pid`, `approve`, `access` (`full`\|`view`) | answer a request |
-| `device_revoke` | `id` | delete the device; its open connections close at once |
-| `device_rename` | `id`, `name` | |
-| `devices_get` | - | companion replies with `devices` |
-
-Companion → Playdown:
-
-| op | fields |
-|---|---|
-| `pair_code` | `code` (`K7Q2-9XMF`), `ttl` (s), `name` (computer), `addrs` (`[{addr, kind: "tailscale"\|"lan"}]`, Tailscale first), `payload` (the `playdown://pair?c=…&a=…&n=…` link the QR holds), `qr_svg` |
-| `pair_request` | `pid`, `deviceName`, `platform`, `via`, `encrypted`, `confirm` (six digits, the same on the device) |
-| `pair_end` | `reason`: `approved` \| `denied` \| `expired` \| `timeout` \| `cancelled` \| `device_left` |
-| `devices` | `devices: [{id, name, platform, access, created, last_seen, via, online}]` (sent on connect and on every change; never carries a token or hash) |
-
-Rules both sides keep: the code works once and is burned by the first device that presents it; five wrong codes close the window; a wrong, expired, used or absent code get the same answer; the code alone never pairs, a `pair_decision` with `approve: true` must follow. Playdown ignores `pair_code` and `pair_request` unless Settings has a pairing dialog open (`pair_open` was sent and not ended), and closes the window when the dialog closes. `confirm` is the first four bytes of SHA-256(`CODE:nonce`) read as a big-endian number, mod 1,000,000, zero-padded to six digits (`CODE` without the dash, upper case; `nonce` is what the device sent).
-
-A device then connects to the companion with its token (`/ws?dt=<token>`; the per-run browser token `?token=` keeps working). HTTP on the companion: `GET /info` (`name`, `proto`, `version`, `pairing`) and `POST /pair` (`code`, `deviceName`, `platform`, `nonce` → `token`, `access`, `deviceId`, `computerName`; it waits for the person's answer, at most two minutes).
+What a paired device may do reaches Playdown only through the companion: `view_only` in `hello` for the whole connection, and `ro` on each `rpc` call for one device.
 
 ## Notes for companion authors
 

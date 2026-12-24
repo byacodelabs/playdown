@@ -1,142 +1,197 @@
-// Pairing a phone or tablet. The companion
-// (playdown-remote) owns the one-time code and the device list; this is what
-// the Settings dialog shows of them. Lines arrive as `bridge://pair` events.
+// Paired devices and the pairing window. Both belong to the companion
+// (playdown-remote): this is what Settings shows of them, and what a person
+// decides here. Commands go to the companion Playdown started, over its
+// stdin (`remote_companion_cmd`); what it says comes back as `remote://event`
+// lines. The shapes are in playdown-remote's README, "Supervisor protocol".
 
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
+
+export type Access = "full" | "view";
 
 export interface PairedDevice {
   id: string;
   name: string;
+  /** A browser comes in over the HTTPS address, an app by address. */
+  kind: "browser" | "app";
   platform: string;
-  access: "full" | "view";
+  access: Access;
+  /** Unix seconds. */
   created: number;
-  last_seen: number;
+  seen: number;
+  /** How it last came in: "https", "tailscale", "lan", or "" when it never did. */
   via: string;
   online: boolean;
 }
 
+/** An app that asks to be let in, waiting for a yes or a no. */
 export interface PairRequest {
   pid: number;
-  deviceName: string;
+  name: string;
   platform: string;
   via: string;
+  /** False over Wi-Fi: what the app sends can be read on the network. */
   encrypted: boolean;
   /** Six digits, the same on the device's screen. */
   confirm: string;
 }
 
-/** Why a window ended without a device being added. */
-export type PairEnd = "approved" | "denied" | "expired" | "timeout" | "cancelled" | "device_left" | "companion_gone";
+export interface PairWindow {
+  /** Unix seconds. */
+  expires: number;
+  /** For a browser: only while the HTTPS address is up. */
+  browser: { code: string; url: string; qr: string | null } | null;
+  /** For an app: only from a companion that can pair one. */
+  app: { code: string; qr: string | null; addrs: { addr: string; kind: string }[] } | null;
+}
+
+export interface Https {
+  state: "off" | "starting" | "ready" | "error";
+  url?: string;
+  error?: string;
+  hint?: string;
+}
+
+/** Why the window is closed: by the companion, or because it stopped. */
+export type Closed = "closed" | "expired" | "locked" | "gone";
+
+const text = (v: unknown, or = "") => (typeof v === "string" ? v : or);
 
 class Pairing {
+  /** The HTTPS address; null until the companion said. */
+  https = $state<Https | null>(null);
   devices = $state<PairedDevice[]>([]);
-  /** The window: set by `pair_code`, cleared by `pair_end`. */
-  code = $state<{ code: string; expiresAt: number; qrSvg: string | null; addrs: { addr: string; kind: string }[]; name: string } | null>(null);
+  /** Why the list is not in its file, while it is not: until it is, a
+   *  restart of the companion undoes a removal. */
+  unsaved = $state<string | null>(null);
+  window = $state<PairWindow | null>(null);
   request = $state<PairRequest | null>(null);
-  ended = $state<PairEnd | null>(null);
+  closed = $state<Closed | null>(null);
+  /** How the last request ended, for a line in the dialog. */
+  last = $state<{ end: string; name: string } | null>(null);
   error = $state("");
 
-  #un: UnlistenFn | null = null;
-  #users = 0;
-
-  /** Start listening (reference-counted: Settings and the dialog both call it). */
-  async use(): Promise<() => void> {
-    this.#users++;
-    if (!this.#un) {
-      const un = await listen<Record<string, any>>("bridge://pair", (e) => this.#on(e.payload));
-      // Another caller may have finished first.
-      if (this.#users > 0 && !this.#un) this.#un = un;
-      else un();
-    }
-    void this.refresh();
-    return () => {
-      if (--this.#users === 0) {
-        this.#un?.();
-        this.#un = null;
-      }
-    };
-  }
-
-  #on(p: Record<string, any>) {
-    switch (p.op) {
-      case "devices":
-        this.devices = Array.isArray(p.devices) ? p.devices : [];
-        break;
-      case "pair_code":
-        this.ended = null;
-        this.request = null;
-        this.code = {
-          code: String(p.code ?? ""),
-          expiresAt: Date.now() + (Number(p.ttl) || 300) * 1000,
-          qrSvg: typeof p.qr_svg === "string" ? p.qr_svg : null,
-          addrs: Array.isArray(p.addrs) ? p.addrs : [],
-          name: String(p.name ?? ""),
-        };
-        break;
-      case "pair_request":
-        this.request = {
-          pid: Number(p.pid),
-          deviceName: String(p.deviceName ?? "Unnamed device"),
-          platform: String(p.platform ?? ""),
-          via: String(p.via ?? "lan"),
-          encrypted: p.encrypted === true,
-          confirm: String(p.confirm ?? ""),
-        };
-        break;
-      case "pair_end":
-        this.ended = (p.reason as PairEnd) ?? "cancelled";
-        this.code = null;
-        this.request = null;
-        break;
-    }
-  }
-
-  async refresh() {
+  /** One line the companion printed. */
+  on(line: string) {
+    let p: Record<string, any>;
     try {
-      const d = await invoke<PairedDevice[]>("devices_get");
-      if (Array.isArray(d)) this.devices = d;
+      p = JSON.parse(line);
     } catch {
-      /* no companion yet */
+      return;
     }
+    switch (p.event) {
+      case "https":
+        this.https = { state: p.state, url: p.url, error: p.error, hint: p.hint };
+        break;
+      case "devices":
+        this.devices = Array.isArray(p.devices) ? p.devices.map(device) : [];
+        this.unsaved = p.saved === false ? text(p.error, "it could not be written") : null;
+        break;
+      case "pairing":
+        if (p.open === true) {
+          this.closed = null;
+          this.window = {
+            expires: Number(p.expires) || 0,
+            browser: typeof p.code === "string" ? { code: p.code, url: text(p.url), qr: p.qr ?? null } : null,
+            app: p.app
+              ? { code: text(p.app.code), qr: p.app.qr ?? null, addrs: Array.isArray(p.app.addrs) ? p.app.addrs : [] }
+              : null,
+          };
+        } else {
+          this.window = null;
+          this.request = null;
+          this.closed = (p.reason as Closed) ?? "closed";
+        }
+        break;
+      case "request":
+        if (typeof p.end === "string") {
+          const asked = this.request && this.request.pid === p.pid ? this.request : null;
+          this.last = { end: p.end, name: asked?.name ?? "" };
+          if (asked) this.request = null;
+        } else {
+          this.request = {
+            pid: Number(p.pid),
+            name: text(p.name, "Unnamed device"),
+            platform: text(p.platform),
+            via: text(p.via, "lan"),
+            encrypted: p.encrypted === true,
+            confirm: text(p.confirm),
+          };
+        }
+        break;
+    }
+  }
+
+  /** The companion stopped: nothing of this is true any more. */
+  gone() {
+    if (this.window) this.closed = "gone";
+    this.window = null;
+    this.request = null;
+    this.https = null;
+    this.devices = [];
+    this.unsaved = null;
+  }
+
+  #send(cmd: Record<string, unknown>) {
+    return invoke("remote_companion_cmd", { cmd });
+  }
+
+  /** Ask the companion to say everything again (Settings was just opened). */
+  refresh() {
+    return this.#send({ cmd: "state" }).catch(() => {
+      /* no companion right now */
+    });
   }
 
   async open() {
     this.error = "";
-    this.ended = null;
-    this.code = null;
-    this.request = null;
+    this.closed = null;
+    this.last = null;
     try {
-      await invoke("pair_open");
+      await this.#send({ cmd: "pair", open: true });
     } catch (e) {
       this.error = String(e);
     }
   }
 
-  async cancel() {
-    this.code = null;
-    this.request = null;
-    await invoke("pair_cancel").catch(() => {});
+  close() {
+    return this.#send({ cmd: "pair", open: false }).catch(() => {});
   }
 
-  async decide(approve: boolean, access: "full" | "view") {
+  async decide(approve: boolean, access: Access) {
     const r = this.request;
     if (!r) return;
     try {
-      await invoke("pair_decide", { pid: r.pid, approve, access });
+      await this.#send({ cmd: "decide", pid: r.pid, approve, access });
     } catch (e) {
       this.error = String(e);
     }
   }
 
-  revoke = (id: string) => invoke("device_revoke", { id });
-  rename = (id: string, name: string) => invoke("device_rename", { id, name });
+  setAccess = (id: string, access: Access) => this.#send({ cmd: "access", id, access });
+  revoke = (id: string) => this.#send({ cmd: "revoke", id });
+  rename = (id: string, name: string) => this.#send({ cmd: "rename", id, name });
+}
+
+function device(d: Record<string, any>): PairedDevice {
+  return {
+    id: text(d.id),
+    name: text(d.name, "Unnamed device"),
+    // A companion from before apps lists browsers only, all of them allowed everything.
+    kind: d.kind === "app" ? "app" : "browser",
+    platform: text(d.platform),
+    access: d.access === "view" ? "view" : "full",
+    created: Number(d.created) || 0,
+    seen: Number(d.seen) || 0,
+    via: text(d.via),
+    online: d.online === true,
+  };
 }
 
 export const pairing = new Pairing();
 
+void listen<string>("remote://event", (e) => pairing.on(e.payload));
+void listen("remote://companion-exit", () => pairing.gone());
+
 /** `482913` → `482 913` */
 export const groupDigits = (s: string) => (s.length === 6 ? `${s.slice(0, 3)} ${s.slice(3)}` : s);
-
-/** A QR that came from another process is shown as an image, never as markup. */
-export const svgDataUri = (svg: string) => `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`;

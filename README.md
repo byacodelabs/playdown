@@ -120,6 +120,19 @@ To update the companion later, click **Check for update** next to its version in
 then **Update to vX.Y.Z**. Playdown only asks GitHub when you click. The update restarts the
 companion, so scan the new QR on your phone.
 
+Tired of scanning a new QR on every start? Pair the device once in **Settings → Devices → Pair a
+device…**:
+
+- **A browser** is paired on an HTTPS address that the companion sets up through Tailscale. Turn
+  on **HTTPS via Tailscale** in the same tab. The address is the same at home and away, and the
+  page can be put on the phone's home screen as an app.
+- **An app** that speaks the companion's pairing protocol scans a QR there and is let in after you
+  approve it on the computer, with the same six digits on both screens.
+
+Each paired device can be renamed, set to look only, or removed, and stays paired when Playdown or
+the computer restarts. Over plain Wi-Fi an app's key is not encrypted, so pair over Tailscale where
+you can. Settings says when the installed playdown-remote is too old for this.
+
 You get a mobile web terminal — sessions grouped by agent status (needs-you / working / done / idle) with a TUI-friendly key bar — and an optional **Telegram bot** (`--telegram <token>`) that pings you when an agent blocks or finishes, with inline Enter/Esc/1/2/3 keys to answer from the notification.
 
 The design is harness-agnostic on purpose: the bridge forwards raw PTY bytes and terminal-level signals, so any CLI agent — or plain `vim` — works unmodified. The socket contract is documented in [`BRIDGE_PROTOCOL.md`](BRIDGE_PROTOCOL.md); build your own companion on it. Requires Playdown ≥ 0.13.0 (macOS/Linux).

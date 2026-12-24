@@ -1578,14 +1578,9 @@ button.busy::before {
 .link-btn:hover {
   text-decoration: underline;
 }
-/* Settings ▸ Devices: how a phone or tablet is paired. */
+/* Settings ▸ Devices: the list of paired devices. */
 .section-head.dev-paired {
   margin-top: 16px;
-}
-ol.dev-steps.muted {
-  margin: 0 0 4px;
-  padding: 6px 0 0 20px;
-  line-height: 1.7;
 }
 .shortcut-list {
   display: flex;

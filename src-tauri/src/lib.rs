@@ -964,12 +964,6 @@ pub fn run() {
             bridge::bridge_ui_history,
             bridge::bridge_clients,
             bridge::bridge_disconnect,
-            bridge::pair_open,
-            bridge::pair_cancel,
-            bridge::pair_decide,
-            bridge::device_revoke,
-            bridge::device_rename,
-            bridge::devices_get,
             app_update::app_update_check,
             app_update::app_update_install,
             app_update::app_update_restart,
@@ -978,7 +972,9 @@ pub fn run() {
             remote::remote_companion_check_update,
             remote::remote_companion_running,
             remote::remote_companion_start,
-            remote::remote_companion_stop
+            remote::remote_companion_stop,
+            remote::remote_companion_cmd,
+            remote::remote_https_off
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
@@ -990,6 +986,7 @@ pub fn run() {
             // ours).
             if let tauri::RunEvent::Exit = event {
                 remote::shutdown(&app.state::<remote::Companion>());
+                remote::stop_helpers();
                 app.state::<claude_session::ClaudeState>().shutdown_all();
                 voice::shutdown();
                 quota::shutdown();

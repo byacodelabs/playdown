@@ -223,7 +223,7 @@ impl Default for Job {
 }
 
 /// SIGTERM (or SIGKILL with `hard`) to a whole process group.
-fn signal_group(pgid: i32, hard: bool) {
+pub(crate) fn signal_group(pgid: i32, hard: bool) {
     #[cfg(unix)]
     if pgid > 0 {
         let sig = if hard { libc::SIGKILL } else { libc::SIGTERM };
