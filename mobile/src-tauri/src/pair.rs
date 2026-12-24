@@ -155,5 +155,7 @@ mod tests {
         assert_eq!(a, "129724");
         assert_eq!(a, confirm_code(" k7q29xmf ", "nonce-a"));
         assert_ne!(a, confirm_code("K7Q2-9XMF", "nonce-b"));
+        // The vector in playdown-remote's README ("For apps").
+        assert_eq!(confirm_code("K7Q2-9XMF", "0123456789abcdef0123456789abcdef"), "302636");
     }
 }
