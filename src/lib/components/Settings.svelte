@@ -12,6 +12,9 @@
   import { invoke } from "@tauri-apps/api/core";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { ui } from "../stores/ui.svelte";
+  import PairDevice from "./PairDevice.svelte";
+  import PairedDevices from "./PairedDevices.svelte";
+  import { pairing } from "../stores/pairing.svelte";
   import { meters, type Provider, type QuotaAuth } from "../stores/meters.svelte";
   import { terminal } from "../stores/terminal.svelte";
   import { appUpdate } from "../stores/appUpdate.svelte";
@@ -155,11 +158,12 @@
   const INSTALL_CMD =
     "curl -fsSL https://raw.githubusercontent.com/z-alamsyah/playdown-remote/main/install.sh | sh";
 
-  type Tab = "general" | "terminal" | "remote" | "shortcuts";
+  type Tab = "general" | "terminal" | "remote" | "devices" | "shortcuts";
   const TABS: { id: Tab; label: string }[] = [
     { id: "general", label: "General" },
     { id: "terminal", label: "Terminal & agents" },
     { id: "remote", label: "Remote" },
+    { id: "devices", label: "Devices" },
     { id: "shortcuts", label: "Shortcuts" },
   ];
   // Opened at a tab from elsewhere (Meters' "Connect in Settings")?
@@ -418,6 +422,39 @@
     return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
   }
 
+  let pairOpen = $state(false);
+  // What the running companion can do. One from before pairing has no list.
+  const canPair = $derived(!!settings.companion?.features.includes("pairing"));
+  const canHttps = $derived(!!settings.companion?.features.includes("https"));
+  const canApps = $derived(!!settings.companion?.features.includes("apps"));
+  // A companion that just (re)started says its HTTPS state and its devices
+  // when asked. One that cannot pair never reads what is written to it.
+  $effect(() => {
+    if (tab === "devices" && canPair) void pairing.refresh();
+  });
+  let httpsBusy = $state(false);
+  let httpsError = $state("");
+  async function setHttps(v: boolean) {
+    if (httpsBusy || v === settings.remoteHttps) return;
+    httpsError = "";
+    if (v && !settings.remoteHttpsAck) {
+      const { confirm } = await import("@tauri-apps/plugin-dialog");
+      const ok = await confirm(
+        "This computer's Tailscale name will be listed in the public certificate log, for good. The address itself can only be opened from your own tailnet.",
+        { title: "Turn on HTTPS?", kind: "warning", okLabel: "Turn on" },
+      );
+      if (!ok) return;
+    }
+    httpsBusy = true;
+    try {
+      await settings.setRemoteHttps(v);
+    } catch (e) {
+      httpsError = e instanceof Error ? e.message : String(e);
+    } finally {
+      httpsBusy = false;
+    }
+  }
+
   let qrTab = $state(0);
   // The address list can shrink while open (Wi-Fi drops): don't point past it.
   $effect(() => {
@@ -558,6 +595,10 @@
 </script>
 
 <svelte:window onkeydown={capturing ? onCaptureKey : undefined} />
+
+{#if pairOpen}
+  <PairDevice onClose={() => (pairOpen = false)} />
+{/if}
 
 <div class="modal-backdrop" role="presentation" onclick={onClose}></div>
 <div class="modal settings-modal" role="dialog" aria-modal="true">
@@ -1147,6 +1188,12 @@
           />
         </div>
       {/if}
+      {#if settings.remoteAccess && settings.companion}
+        <p class="muted small">
+          To let a phone or tablet in without a new link each time, pair it in
+          <button class="link-btn" onclick={() => (tab = "devices")}>Devices</button>.
+        </p>
+      {/if}
       {#if settings.remoteAccess}
         <div class="section-head">
           <h3>Connected</h3>
@@ -1181,6 +1228,81 @@
       {/if}
       {#if settings.remoteAccess && settings.bridgeSocket}
         <p class="muted small">Bridge socket: <code>{settings.bridgeSocket}</code> — protocol in <code>BRIDGE_PROTOCOL.md</code></p>
+      {/if}
+    </section>
+    {/if}
+
+    {#if tab === "devices"}
+    <section>
+      <div class="section-head">
+        <h3>Devices</h3>
+        {#if settings.remoteAccess && canPair}
+          <button class="btn-primary" onclick={() => (pairOpen = true)}>Pair a device…</button>
+        {/if}
+      </div>
+      <p class="muted small">
+        A paired phone or tablet opens this computer without a new link: a browser on the HTTPS
+        address, the Playdown app over Tailscale or Wi-Fi. It is paired once and stays until you
+        remove it here.
+      </p>
+      {#if !settings.remoteAccess}
+        <p class="muted small">
+          Pairing needs Remote access.
+          <button class="link-btn" onclick={() => (tab = "remote")}>Turn it on in Remote</button>
+        </p>
+      {:else if !settings.companion}
+        <p class="muted small">
+          Pairing needs the playdown-remote companion running.
+          <button class="link-btn" onclick={() => (tab = "remote")}>See Remote</button>
+        </p>
+      {:else if !canPair}
+        <p class="muted small">
+          This playdown-remote cannot pair devices yet.
+          <button class="link-btn" onclick={() => (tab = "remote")}>Update it in Remote</button>
+        </p>
+      {:else}
+        {#if canHttps}
+          <div class="setting-row">
+            <span>HTTPS via Tailscale <span class="muted-inline">(what a browser is paired on)</span></span>
+            <div class="seg">
+              <button class:on={settings.remoteHttps} disabled={httpsBusy} onclick={() => setHttps(true)}>On</button>
+              <button class:on={!settings.remoteHttps} disabled={httpsBusy} onclick={() => setHttps(false)}>Off</button>
+            </div>
+          </div>
+          {#if httpsError}
+            <p class="muted small phone-error">{httpsError}</p>
+          {/if}
+          {#if !settings.remoteHttps}
+            <p class="muted small">
+              One address that works at home and away. Needs Tailscale on this computer and on the
+              phone.
+            </p>
+          {:else if pairing.https?.state === "ready" && pairing.https.url}
+            {@const url = pairing.https.url}
+            <p class="muted small qr-url">
+              <code>{url}</code>
+              <button class="btn-secondary" onclick={() => copyFor("https", url)}>{copied === "https" ? "Copied" : "Copy"}</button>
+            </p>
+            <p class="muted small">
+              On the phone, Tailscale must be on, with "Use Tailscale DNS settings" enabled. The address
+              stays set up when Playdown is closed, and is removed when this or Remote access is turned
+              off.
+            </p>
+          {:else if pairing.https?.state === "error"}
+            <p class="muted small phone-error">{pairing.https.error}</p>
+            {#if pairing.https.hint}<p class="muted small">{pairing.https.hint}</p>{/if}
+          {:else}
+            <p class="muted small">Setting up the address…</p>
+          {/if}
+        {/if}
+        <div class="section-head dev-paired">
+          <h3>Paired</h3>
+        </div>
+        <PairedDevices canSetAccess={canApps} />
+        <p class="muted small">
+          A paired device keeps working after you restart this computer. The one-time link in Remote
+          still works on its own.
+        </p>
       {/if}
     </section>
     {/if}

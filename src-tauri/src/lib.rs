@@ -12,6 +12,7 @@ mod keep_awake;
 mod meters;
 mod proc;
 mod remote;
+mod rpc;
 mod server_fs;
 mod servers;
 #[cfg(unix)]
@@ -41,6 +42,11 @@ struct FsWatcher(Mutex<Option<notify::RecommendedWatcher>>);
 
 /// The folder path passed on the command line at launch (`playdown <path>`).
 struct LaunchPath(Option<String>);
+
+/// Folders waiting for the window that was opened for them (by label): a
+/// device asked the computer to open a project (bridge `workspace_open`).
+#[derive(Default)]
+struct PendingFolders(std::sync::Mutex<std::collections::HashMap<String, String>>);
 
 /// Resolve the first directory argument from an argv list.
 fn dir_arg(args: &[String]) -> Option<String> {
@@ -436,7 +442,10 @@ pub(crate) fn image_mime(p: &Path) -> &'static str {
 }
 
 #[tauri::command]
-fn get_launch_path(state: tauri::State<LaunchPath>) -> Option<String> {
+fn get_launch_path(window: tauri::Window, state: tauri::State<LaunchPath>, pending: tauri::State<PendingFolders>) -> Option<String> {
+    if let Some(p) = pending.0.lock().unwrap().remove(window.label()) {
+        return Some(p);
+    }
     state.0.clone()
 }
 
@@ -537,6 +546,7 @@ fn watch_dir(
     path: String,
 ) -> Result<(), String> {
     let app2 = app.clone();
+    let asked = rpc::AskedPath::new(&path);
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if let Ok(ev) = res {
             if matches!(
@@ -546,7 +556,7 @@ fn watch_dir(
                 let paths: Vec<String> = ev
                     .paths
                     .iter()
-                    .map(|p| p.to_string_lossy().into_owned())
+                    .map(|p| asked.map(&p.to_string_lossy()))
                     .collect();
                 if !paths.is_empty() {
                     let _ = app2.emit("fs-change", paths);
@@ -565,8 +575,16 @@ fn watch_dir(
 /// Open a new, independent Playdown window (its own webview → its own project,
 /// tabs, terminal, and per-window settings). Shared by the command + File menu.
 fn open_new_window(app: &tauri::AppHandle) -> Result<(), String> {
+    open_window(app, None).map(|_| ())
+}
+
+/// A new window, optionally opening `folder` as its project. Returns its label.
+pub(crate) fn open_window(app: &tauri::AppHandle, folder: Option<String>) -> Result<String, String> {
     let n = WIN_SEQ.fetch_add(1, Ordering::Relaxed);
     let label = format!("win-{n}");
+    if let Some(f) = folder {
+        app.state::<PendingFolders>().0.lock().unwrap().insert(label.clone(), f);
+    }
     #[allow(unused_mut)]
     let mut builder =
         tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::App("index.html".into()))
@@ -579,8 +597,11 @@ fn open_new_window(app: &tauri::AppHandle) -> Result<(), String> {
             .hidden_title(true)
             .title_bar_style(tauri::TitleBarStyle::Overlay);
     }
-    builder.build().map_err(|e| e.to_string())?;
-    Ok(())
+    if let Err(e) = builder.build() {
+        app.state::<PendingFolders>().0.lock().unwrap().remove(&label);
+        return Err(e.to_string());
+    }
+    Ok(label)
 }
 
 #[tauri::command]
@@ -795,6 +816,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
         .manage(launch)
+        .manage(PendingFolders::default())
         .manage(terminal::TerminalState::default())
         .manage(claude_session::ClaudeState::default())
         .manage(bridge::Hub::default())
@@ -830,6 +852,9 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 let app = window.app_handle();
+                if let Some(h) = app.try_state::<bridge::Hub>() {
+                    h.drop_window(window.label());
+                }
                 if let Some(s) = app.try_state::<std::sync::Arc<servers::Servers>>() {
                     s.release_window(window.label());
                 }
@@ -949,7 +974,9 @@ pub fn run() {
             remote::remote_companion_check_update,
             remote::remote_companion_running,
             remote::remote_companion_start,
-            remote::remote_companion_stop
+            remote::remote_companion_stop,
+            remote::remote_companion_cmd,
+            remote::remote_https_off
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
@@ -961,6 +988,7 @@ pub fn run() {
             // ours).
             if let tauri::RunEvent::Exit = event {
                 remote::shutdown(&app.state::<remote::Companion>());
+                remote::stop_helpers();
                 app.state::<claude_session::ClaudeState>().shutdown_all();
                 voice::shutdown();
                 quota::shutdown();

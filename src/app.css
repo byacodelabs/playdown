@@ -1578,6 +1578,10 @@ button.busy::before {
 .link-btn:hover {
   text-decoration: underline;
 }
+/* Settings ▸ Devices: the list of paired devices. */
+.section-head.dev-paired {
+  margin-top: 16px;
+}
 .shortcut-list {
   display: flex;
   flex-direction: column;

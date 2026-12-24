@@ -13,27 +13,29 @@ status) to companion processes — e.g. [`playdown-remote`](https://github.com/z
 
 | op | fields | effect |
 |---|---|---|
-| `hello` | `v` (int), `name`?, `version`?, `pid`?, `caps`? | handshake; server replies `hello`. The optional fields identify the companion in Playdown's Settings. `caps` (string list) opts in to extensions; today only `"claude-ui"` (see [Chat-UI sessions](#chat-ui-sessions-capability-claude-ui)). |
+| `hello` | `v` (int), `name`?, `version`?, `pid`?, `caps`? | handshake; server replies `hello`. The optional fields identify the companion in Playdown's Settings. `caps` (string list) opts in to extensions: `"claude-ui"` (see [Chat-UI sessions](#chat-ui-sessions-capability-claude-ui)), `"rpc"` (see [Commands for a device](#commands-for-a-device-capability-rpc)). `view_only` (bool) says whether the devices behind this companion may write; absent means they may not. |
 | `status` | `viewers` (int) | how many devices this companion is serving; shown in Settings |
 | `sessions` | — | server replies a `sessions` snapshot |
 | `attach` | `id` | server replies `scrollback` for that session (~64KB replay) |
 | `input` | `id`, `data` (b64) | write bytes to the session's PTY |
 | `resize` | `id`, `cols`, `rows` | resize the PTY to the client's viewport (tmux-style "last client wins" — the desktop re-asserts its size when it next interacts) |
-| `open` | `agent`? (bool) | ask Playdown to open a new terminal tab (runs the user's agent preset when `agent` is true). A request to the UI — the next `sessions` event confirms it. |
+| `open` | `agent`? (bool), `ws`? | ask Playdown to open a new terminal tab (runs the user's agent preset when `agent` is true) in window `ws` (a project; the main window when absent). A request to the UI — the next `sessions` event confirms it. |
 | `close` | `id` | ask Playdown to close that tab (kills the PTY, same as closing it in the UI) |
+| `rename` | `id`, `name` | ask Playdown to name that tab (one line, at most 80 characters; an empty name goes back to the automatic one). The next `sessions` event carries it as `custom`. Not for view-only devices. |
 
 ## Playdown → client
 
 | ev | fields | meaning |
 |---|---|---|
 | `hello` | `v`, `app`, `version` | handshake reply |
-| `sessions` | `sessions[]` | full session list — sent on connect, on reply, and whenever anything changes |
+| `sessions` | `sessions[]` | full session list of **all windows** — sent on connect, on reply, and whenever anything changes |
+| `workspaces` | `workspaces[]` | one entry per open Playdown window (a project): `{ ws, root, name, open, sessions, blocked }`. `ws` is the window label (`main`, `win-1`…) and matches `ws` on each session. Sent on connect and whenever a window opens, closes, changes folder or its sessions change. A window that closes disappears from both lists. |
 | `scrollback` | `id`, `data` (b64) | recent output replay after `attach` |
 | `output` | `id`, `data` (b64) | live PTY output (all sessions; filter client-side) |
 | `error` | `msg` | request failed |
 | `bye` | - | the user disconnected this companion from Playdown's Settings. Stop; do not reconnect. |
 
-`sessions[]` items: `{ id, label, title?, custom?, status, kind? }` where `status ∈ idle | working | blocked | done` (see the agent-status heuristics in Playdown). `kind` is only ever `"claude-ui"` (a chat-UI session, below) and is only sent to companions that declared that capability.
+`sessions[]` items: `{ id, label, title?, custom?, status, kind?, ws }` where `status ∈ idle | working | blocked | done` (see the agent-status heuristics in Playdown). `kind` is only ever `"claude-ui"` (a chat-UI session, below) and is only sent to companions that declared that capability.
 
 ## Chat-UI sessions (capability `claude-ui`)
 
@@ -85,6 +87,34 @@ when the list changes: keep the last one.
 `ui_history` event (to every companion with the capability): `{ "ev": "ui_history", cwd, sessions: [{ id, t (title), p (last prompt), m (modified, seconds), sz (bytes), rid (the open chat row for it, or null) }] }`, newest first, at most 60.
 
 All of it is text a model wrote: render it as text, never as HTML.
+
+## Commands for a device (capability `rpc`)
+
+A companion that serves an app (not just a terminal page) can run a fixed set of Playdown commands for the device behind it: list and read files, save them, search, meters and processes. The list is in `src-tauri/src/rpc.rs`; anything else is refused. `hello` must carry `caps: ["rpc"]` and `view_only: false` for writes to be possible at all.
+
+Companion → Playdown:
+
+`{ "op": "rpc", "rid": <caller's request id>, "cid": <which device>, "cmd": "read_file", "args": {...}, "ro": <bool> }`
+
+`ro: true` means the device behind this call is view-only: writes are refused even when the connection itself may write. A call is read-only if the connection's `view_only` or `ro` says so. `cid` is the companion's own id for the device (never taken from the device).
+
+A read-only call is also held to the folders that are open in Playdown right now (the `root` of each entry in `workspaces`): `list_dir_tree`, `is_dir`, `read_file`, `fs_read_stamped`, `read_image_data_url`, `is_git_repo`, `search_in_files`, `git_head_content` and `fs_watch` answer `ok: false`, `error: "outside the folders open in Playdown"` for any other path, whether it exists or not. Paths are compared by where they really are, so `..` and a link that leads out of a folder do not get around it; links inside an open folder are followed by the tree and the search, as in Playdown itself. `agent_usage` leaves out folders that are not open. With no folder open a read-only device reads no file at all. A device that may write is not held to the open folders: it can type in a terminal, which reaches every file anyway.
+
+Playdown → companion: `{ "ev": "rpc_result", "rid", "cid", "ok": true, "result": ... }` or `{ ..., "ok": false, "error": "..." }`. The companion hands it only to the device with that `cid`.
+
+`fs_read_stamped` returns `{ text, stamp }`; `fs_write_stamped` takes `expect` (the stamp from the read) and returns `{ stamp }`, or `{ conflict }` when the file changed since, without writing.
+
+`fs_watch` (`path`) / `fs_unwatch`: watch one folder for that device; changes arrive as `{ "ev": "fs_change", "cid", "paths": [...] }` (bursts merged over 250 ms). The companion sends `{ "op": "client_gone", "cid" }` when a device disconnects, which drops its watcher.
+
+`workspace_open` (`path`, a write): open that folder as a new Playdown window, like File ▸ New Window and then opening the folder. Returns `{ ws, existing: false }`, or `{ ws, existing: true }` when a window already has that folder (paths compared after resolving symlinks). The path must be an existing absolute directory. The window then shows up in `workspaces` once it has loaded its folder.
+
+## Paired devices
+
+Pairing is not part of this protocol. The companion owns the pairing window and the device list, and a device talks to the companion only: this socket never carries a pairing code, a device's key, or the list.
+
+For `playdown-remote`, the companion Playdown starts itself, Settings ▸ Devices is the person's side of it. Playdown talks to that one process over its stdin and stdout, in JSON lines: `pair`, `decide`, `access`, `revoke`, `rename` one way, `pairing`, `request`, `devices` the other. Both are in the playdown-remote README: "Supervisor protocol" for those lines, and "For apps" for what a native app does to pair and to connect (`GET /info`, `POST /pair`, `GET /ws?dt=<token>`).
+
+What a paired device may do reaches Playdown only through the companion: `view_only` in `hello` for the whole connection, and `ro` on each `rpc` call for one device.
 
 ## Notes for companion authors
 

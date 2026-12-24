@@ -30,6 +30,25 @@ pub struct SessionInfo {
     /// declared the `claude-ui` capability in `hello` are told about these.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// The Playdown window (project) that owns the session: `main`, `win-1`...
+    /// Set by the hub, never by the frontend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ws: Option<String>,
+}
+
+/// One Playdown window: its folder and the sessions its tabs hold.
+#[derive(Default)]
+struct WinState {
+    root: String,
+    sessions: Vec<SessionInfo>,
+}
+
+/// Window labels in a stable order: `main` first, then `win-1`, `win-2`...
+fn win_order(label: &str) -> (u32, String) {
+    match label {
+        "main" => (0, String::new()),
+        l => (1 + l.strip_prefix("win-").and_then(|n| n.parse::<u32>().ok()).unwrap_or(u32::MAX - 1), l.to_string()),
+    }
 }
 
 /// What a chat-UI session looks like to a companion: the frontend pushes a
@@ -138,7 +157,8 @@ pub struct BridgeHub {
     /// How many companions watch each chat-UI session (the frontend only does
     /// the work of building updates while someone does).
     ui_watchers: Mutex<HashMap<String, u32>>,
-    sessions: Mutex<Vec<SessionInfo>>,
+    /// Per window, so three windows are three projects instead of the last\n    /// one to change overwriting the others.
+    windows: Mutex<HashMap<String, WinState>>,
     scrollback: Mutex<HashMap<String, SessionBuf>>,
     server: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     /// Attached companions, keyed by connection id.
@@ -157,7 +177,7 @@ impl Default for BridgeHub {
             ui_tx: broadcast::channel(256).0,
             ui_state: Mutex::new(HashMap::new()),
             ui_watchers: Mutex::new(HashMap::new()),
-            sessions: Mutex::new(Vec::new()),
+            windows: Mutex::new(HashMap::new()),
             scrollback: Mutex::new(HashMap::new()),
             server: Mutex::new(None),
             clients: Mutex::new(HashMap::new()),
@@ -260,16 +280,81 @@ fn sessions_event(sessions: &[SessionInfo], with_ui: bool) -> String {
     json!({ "ev": "sessions", "sessions": list }).to_string()
 }
 
-/// Frontend pushes the authoritative session list (names + agent status)
-/// whenever anything changes; the bridge fans it out to companions.
+impl BridgeHub {
+    /// Every window's sessions, each stamped with its window label.
+    fn all_sessions(&self) -> Vec<SessionInfo> {
+        let wins = self.windows.lock().unwrap();
+        let mut labels: Vec<&String> = wins.keys().collect();
+        labels.sort_by_key(|l| win_order(l));
+        labels
+            .into_iter()
+            .flat_map(|l| {
+                wins[l].sessions.iter().cloned().map(move |mut s| {
+                    s.ws = Some(l.clone());
+                    s
+                })
+            })
+            .collect()
+    }
+
+    /// The folders open in Playdown, one per window that has one. A view-only
+    /// device reads only inside these (rpc.rs).
+    fn open_roots(&self) -> Vec<String> {
+        self.windows.lock().unwrap().values().map(|w| w.root.clone()).filter(|r| !r.is_empty()).collect()
+    }
+
+    /// `workspaces` line: one entry per open window.
+    fn workspaces_event(&self) -> String {
+        let wins = self.windows.lock().unwrap();
+        let mut labels: Vec<&String> = wins.keys().collect();
+        labels.sort_by_key(|l| win_order(l));
+        let list: Vec<serde_json::Value> = labels
+            .into_iter()
+            .map(|l| {
+                let root = &wins[l].root;
+                let name = root.split(['/', '\\']).filter(|p| !p.is_empty()).last().unwrap_or("").to_string();
+                json!({ "ws": l, "root": root, "name": name, "open": true,
+                        "sessions": wins[l].sessions.len(),
+                        "blocked": wins[l].sessions.iter().filter(|s| s.status == "blocked").count() })
+            })
+            .collect();
+        json!({ "ev": "workspaces", "workspaces": list }).to_string()
+    }
+
+    /// Tell every companion: sessions (with and without chat UIs) and windows.
+    fn announce(&self) {
+        let all = self.all_sessions();
+        let ws = self.workspaces_event();
+        for with_ui in [false, true] {
+            let _ = self.event_tx.send((with_ui, sessions_event(&all, with_ui)));
+            let _ = self.event_tx.send((with_ui, ws.clone()));
+        }
+    }
+
+    /// A window closed: its sessions and project are gone from the lists.
+    pub fn drop_window(&self, label: &str) {
+        if self.windows.lock().unwrap().remove(label).is_some() {
+            self.announce();
+        }
+    }
+}
+
+/// Frontend pushes its window's session list (names + agent status) and
+/// folder whenever anything changes; the bridge merges the windows and fans
+/// the result out to companions.
 #[tauri::command]
-pub fn bridge_sync(hub: State<Hub>, sessions: Vec<SessionInfo>) {
+pub fn bridge_sync(hub: State<Hub>, window: tauri::Window, sessions: Vec<SessionInfo>, root: Option<String>) {
     // Store first, then announce: a companion that connects in between reads
-    // the stored list for its snapshot, so it must already be the new one.
-    let (plain, with_ui) = (sessions_event(&sessions, false), sessions_event(&sessions, true));
-    *hub.sessions.lock().unwrap() = sessions;
-    let _ = hub.event_tx.send((false, plain));
-    let _ = hub.event_tx.send((true, with_ui));
+    // the stored lists for its snapshot, so they must already be the new ones.
+    {
+        let mut wins = hub.windows.lock().unwrap();
+        let w = wins.entry(window.label().to_string()).or_default();
+        w.sessions = sessions;
+        if let Some(r) = root {
+            w.root = r;
+        }
+    }
+    hub.announce();
 }
 
 /// Frontend pushes what changed in a chat-UI session: the (small) `meta` and
@@ -547,6 +632,34 @@ pub fn bridge_stop(hub: State<Hub>) {
     }
 }
 
+/// The folder a device asked to open: an existing absolute directory, as the
+/// computer spells it (symlinks resolved, so "already open" compares equal).
+fn workspace_folder(path: Option<&str>) -> Result<String, String> {
+    let p = path.filter(|p| !p.is_empty() && p.len() <= 4096).ok_or("missing argument: path")?;
+    let p = std::path::Path::new(p);
+    if !p.is_absolute() {
+        return Err("the folder must be a full path".into());
+    }
+    let real = std::fs::canonicalize(p).map_err(|_| "no such folder".to_string())?;
+    if !real.is_dir() {
+        return Err("not a folder".into());
+    }
+    real.to_str().map(str::to_string).ok_or_else(|| "unsupported folder name".into())
+}
+
+/// A tab name from a device: one line, at most 80 characters, no control
+/// characters. `None` when it can't be one.
+fn tab_name(raw: &str) -> Option<String> {
+    let name: String = raw.trim().chars().filter(|c| !c.is_control()).take(80).collect();
+    (raw.len() <= 1024).then_some(name)
+}
+
+/// Is this call read-only? The connection's mode, or the companion saying the
+/// device behind it is view-only (`ro`): either one is enough.
+fn rpc_read_only(connection_view_only: bool, req: &serde_json::Value) -> bool {
+    connection_view_only || req["ro"].as_bool().unwrap_or(false)
+}
+
 /// The terminal a companion's device last sized ("last client wins"). The
 /// window shows an "in use on another device" cover over it until someone
 /// takes it back there; when the device moves to another terminal, stops
@@ -643,6 +756,9 @@ const UI_OPS: [&str; 11] = [
     "ui_pic", "ui_history", "ui_steps",
 ];
 
+/// Largest `rpc` request line accepted (a saved file travels inside one).
+const MAX_RPC: usize = 16 * 1024 * 1024;
+
 #[cfg(unix)]
 async fn serve_client(
     stream: tokio::net::UnixStream,
@@ -660,6 +776,16 @@ async fn serve_client(
     let mut ui_rx = hub.ui_tx.subscribe();
     // Set by `hello` (caps: ["claude-ui"]): older companions never see chat-UI sessions.
     let mut caps_ui = false;
+    // Set by `hello` (caps: ["rpc"], view_only): which commands a device behind
+    // this companion may run (rpc.rs). A companion that did not ask never can.
+    let mut caps_rpc = false;
+    let mut rpc_view_only = true;
+    // Replies of finished calls, written back by this loop. At most a few run
+    // at once per companion, so a flood from one device cannot starve the rest.
+    let (rpc_tx, mut rpc_rx) = tokio::sync::mpsc::channel::<String>(64);
+    let rpc_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+    // Folder watchers, one per device (`cid`); dropped with the device or this connection.
+    let mut fs_watchers: HashMap<u64, notify::RecommendedWatcher> = HashMap::new();
     let mut watching = UiAttach { hub: hub.clone(), app: app.clone(), ids: Default::default() };
     let mut kick_rx = hub.kick_tx.subscribe();
     let b64 = base64::engine::general_purpose::STANDARD;
@@ -688,8 +814,10 @@ async fn serve_client(
         "app": "playdown", "version": env!("CARGO_PKG_VERSION"),
     });
     write.write_all(format!("{hello}\n").as_bytes()).await?;
-    let snapshot = sessions_event(&hub.sessions.lock().unwrap().clone(), false);
+    let snapshot = sessions_event(&hub.all_sessions(), false);
     write.write_all(format!("{snapshot}\n").as_bytes()).await?;
+    let wsline = hub.workspaces_event();
+    write.write_all(format!("{wsline}\n").as_bytes()).await?;
 
     loop {
         tokio::select! {
@@ -710,11 +838,15 @@ async fn serve_client(
                                 if let Some(p) = req["pid"].as_u64() { c.pid = Some(p as u32); }
                             }
                         }
-                        let wants_ui = req["caps"].as_array().is_some_and(|a| a.iter().any(|c| c == "claude-ui"));
+                        let has_cap = |name: &str| req["caps"].as_array().is_some_and(|a| a.iter().any(|c| c == name));
+                        caps_rpc = has_cap("rpc");
+                        // Absent means view-only: writes need an explicit `view_only: false`.
+                        rpc_view_only = req["view_only"].as_bool().unwrap_or(true);
+                        let wants_ui = has_cap("claude-ui");
                         if wants_ui && !caps_ui {
                             caps_ui = true;
                             // The first snapshot went out without chat-UI sessions.
-                            let ev = sessions_event(&hub.sessions.lock().unwrap().clone(), true);
+                            let ev = sessions_event(&hub.all_sessions(), true);
                             write.write_all(format!("{ev}\n").as_bytes()).await?;
                         }
                     }
@@ -726,8 +858,86 @@ async fn serve_client(
                             if v == 0 { held.release(); }
                         }
                     }
+                    // A command from a device behind the companion (rpc.rs): run it
+                    // off this loop and answer with `rpc_result`, carrying `rid`
+                    // (the caller's request id) and `cid` (which device) back.
+                    "rpc" if caps_rpc && line.len() <= MAX_RPC && matches!(req["cmd"].as_str(), Some("fs_watch" | "fs_unwatch")) => {
+                        let (rid, cid) = (req["rid"].clone(), req["cid"].clone());
+                        let res = match (req["cid"].as_u64(), req["cmd"].as_str()) {
+                            (Some(c), Some("fs_unwatch")) => {
+                                fs_watchers.remove(&c);
+                                Ok(serde_json::Value::Null)
+                            }
+                            (Some(c), _) if fs_watchers.len() < 16 || fs_watchers.contains_key(&c) => {
+                                // A view-only device watches only a folder it may look at.
+                                let may = if rpc_read_only(rpc_view_only, &req) {
+                                    crate::rpc::look_only_may("fs_watch", &req["args"], &hub.open_roots())
+                                } else {
+                                    Ok(())
+                                };
+                                match (may, req["args"]["path"].as_str()) {
+                                    (Err(e), _) => Err(e),
+                                    (Ok(()), Some(p)) => crate::rpc::start_watch(c, p, rpc_tx.clone()).map(|w| {
+                                        fs_watchers.insert(c, w); // replaces this device's earlier folder
+                                        serde_json::Value::Null
+                                    }),
+                                    (Ok(()), None) => Err("missing argument: path".into()),
+                                }
+                            }
+                            (None, _) => Err("no device".into()),
+                            _ => Err("too many watched folders".into()),
+                        };
+                        let ev = crate::rpc::reply(&rid, &cid, res);
+                        write.write_all(format!("{ev}\n").as_bytes()).await?;
+                    }
+                    // Open a folder as a new Playdown window (a project). A folder
+                    // that is already open answers with that window instead.
+                    "rpc" if caps_rpc && line.len() <= MAX_RPC && req["cmd"].as_str() == Some("workspace_open") => {
+                        let (rid, cid) = (req["rid"].clone(), req["cid"].clone());
+                        let res = if rpc_read_only(rpc_view_only, &req) {
+                            Err("this device is view-only".to_string())
+                        } else {
+                            match workspace_folder(req["args"]["path"].as_str()) {
+                                Err(e) => Err(e),
+                                Ok(root) => {
+                                    let same = |r: &str| r == root || std::fs::canonicalize(r).ok().and_then(|p| p.to_str().map(|s| s == root)).unwrap_or(false);
+                                    let open = hub.windows.lock().unwrap().iter().find(|(_, w)| same(&w.root)).map(|(l, _)| l.clone());
+                                    match open {
+                                        Some(ws) => Ok(json!({ "ws": ws, "existing": true })),
+                                        None => crate::open_window(&app, Some(root)).map(|ws| json!({ "ws": ws, "existing": false })),
+                                    }
+                                }
+                            }
+                        };
+                        let ev = crate::rpc::reply(&rid, &cid, res);
+                        write.write_all(format!("{ev}\n").as_bytes()).await?;
+                    }
+                    // A device left: its folder watcher goes with it.
+                    "client_gone" => {
+                        if let Some(c) = req["cid"].as_u64() {
+                            fs_watchers.remove(&c);
+                        }
+                    }
+                    "rpc" if caps_rpc && line.len() <= MAX_RPC => {
+                        let (rid, cid) = (req["rid"].clone(), req["cid"].clone());
+                        let cmd = req["cmd"].as_str().unwrap_or("").to_string();
+                        let args = req["args"].clone();
+                        // A view-only device reads only inside the folders open right now.
+                        let look_only = rpc_read_only(rpc_view_only, &req).then(|| hub.open_roots());
+                        let (tx, slots) = (rpc_tx.clone(), rpc_slots.clone());
+                        tauri::async_runtime::spawn(async move {
+                            let _slot = slots.acquire_owned().await;
+                            let res = crate::rpc::call(&cmd, args, look_only.as_deref()).await;
+                            let _ = tx.send(crate::rpc::reply(&rid, &cid, res)).await;
+                        });
+                    }
+                    "rpc" => {
+                        let why = if caps_rpc { "request too large" } else { "rpc not enabled for this connection" };
+                        let ev = crate::rpc::reply(&req["rid"], &req["cid"], Err(why.into()));
+                        write.write_all(format!("{ev}\n").as_bytes()).await?;
+                    }
                     "sessions" => {
-                        let ev = sessions_event(&hub.sessions.lock().unwrap().clone(), caps_ui);
+                        let ev = sessions_event(&hub.all_sessions(), caps_ui);
                         write.write_all(format!("{ev}\n").as_bytes()).await?;
                     }
                     "attach" => {
@@ -771,11 +981,23 @@ async fn serve_client(
                     // via the next `sessions` event.
                     "open" => {
                         let agent = req["agent"].as_bool().unwrap_or(false);
-                        let _ = app.emit("bridge://open", json!({ "agent": agent }));
+                        // `ws` says which window (project) the tab is for; without
+                        // it (older companions) the main window takes it.
+                        let ws = req["ws"].as_str().filter(|w| w.len() <= 32).unwrap_or("main");
+                        let _ = app.emit("bridge://open", json!({ "agent": agent, "ws": ws }));
                     }
                     "close" => {
                         if let Some(id) = req["id"].as_str() {
                             let _ = app.emit("bridge://close", id);
+                        }
+                    }
+                    // Name a tab (an empty name goes back to the automatic one).
+                    // Like open/close, a request to the frontend that owns it.
+                    "rename" => {
+                        if let (Some(id), Some(name)) = (req["id"].as_str(), req["name"].as_str()) {
+                            if let Some(name) = tab_name(name) {
+                                let _ = app.emit("bridge://rename", json!({ "id": id, "name": name }));
+                            }
                         }
                     }
                     // Chat-UI sessions (capability `claude-ui`): watch one, and
@@ -813,6 +1035,9 @@ async fn serve_client(
                     }
                 }
             }
+            Some(done) = rpc_rx.recv() => {
+                write.write_all(format!("{done}\n").as_bytes()).await?;
+            }
             out = output_rx.recv() => {
                 match out {
                     Ok((id, data)) => {
@@ -833,7 +1058,7 @@ async fn serve_client(
                     }
                     // Missed updates: send the current list again.
                     Err(broadcast::error::RecvError::Lagged(_)) => {
-                        let ev = sessions_event(&hub.sessions.lock().unwrap().clone(), caps_ui);
+                        let ev = sessions_event(&hub.all_sessions(), caps_ui);
                         write.write_all(format!("{ev}\n").as_bytes()).await?;
                     }
                     Err(_) => break,
@@ -919,7 +1144,47 @@ mod tests {
             custom: None,
             status: "idle".into(),
             kind: kind.map(String::from),
+            ws: None,
         }
+    }
+
+    #[test]
+    fn workspace_folder_wants_an_existing_absolute_directory() {
+        assert!(workspace_folder(None).is_err());
+        assert!(workspace_folder(Some("")).is_err());
+        assert!(workspace_folder(Some("relative/dir")).is_err());
+        assert!(workspace_folder(Some("/no/such/folder/here-xyz")).is_err());
+        let tmp = std::env::temp_dir();
+        let f = tmp.join(format!("pd-wsf-{}", std::process::id()));
+        std::fs::write(&f, "x").unwrap();
+        assert_eq!(workspace_folder(f.to_str()).unwrap_err(), "not a folder");
+        let _ = std::fs::remove_file(&f);
+        let real = std::fs::canonicalize(&tmp).unwrap();
+        assert_eq!(workspace_folder(tmp.to_str()).unwrap(), real.to_str().unwrap());
+    }
+
+    #[test]
+    fn three_windows_are_three_projects_not_last_writer_wins() {
+        let hub = BridgeHub::default();
+        {
+            let mut w = hub.windows.lock().unwrap();
+            w.insert("win-2".into(), WinState { root: "/p/c".into(), sessions: vec![sess("c1", None)] });
+            w.insert("main".into(), WinState { root: "/p/a/".into(), sessions: vec![sess("a1", None), sess("a2", None)] });
+            w.insert("win-1".into(), WinState { root: "/p/b".into(), sessions: vec![sess("b1", None)] });
+        }
+        let all = hub.all_sessions();
+        let got: Vec<(String, String)> = all.iter().map(|s| (s.id.clone(), s.ws.clone().unwrap())).collect();
+        assert_eq!(
+            got,
+            [("a1", "main"), ("a2", "main"), ("b1", "win-1"), ("c1", "win-2")]
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+        );
+        let ws: serde_json::Value = serde_json::from_str(&hub.workspaces_event()).unwrap();
+        let names: Vec<&str> = ws["workspaces"].as_array().unwrap().iter().map(|w| w["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["a", "b", "c"], "main first, then win-1, win-2; trailing slash ignored");
+        hub.drop_window("win-1");
+        assert_eq!(hub.all_sessions().len(), 3);
+        assert!(!hub.workspaces_event().contains("\"b\""));
     }
 
     #[test]
@@ -955,6 +1220,24 @@ mod tests {
         assert_eq!(upload_name("a\u{0}b$(x).txt"), "a_b__x_.txt");
         assert_eq!(upload_name("///"), "file");
         assert_eq!(upload_name(&"x".repeat(300)).len(), 100);
+    }
+
+    #[test]
+    fn a_tab_name_from_a_device_is_one_short_clean_line() {
+        assert_eq!(tab_name("  verifier "), Some("verifier".into()));
+        assert_eq!(tab_name("a\nb\u{1b}[31m"), Some("ab[31m".into()));
+        assert_eq!(tab_name(""), Some(String::new()), "empty: back to the automatic name");
+        assert_eq!(tab_name(&"x".repeat(200)).map(|n| n.chars().count()), Some(80));
+        assert_eq!(tab_name(&"x".repeat(2000)), None);
+    }
+
+    #[test]
+    fn a_device_marked_read_only_cannot_write_even_on_a_writable_connection() {
+        assert!(!rpc_read_only(false, &json!({ "cmd": "write_file" })));
+        assert!(!rpc_read_only(false, &json!({ "ro": false })));
+        assert!(rpc_read_only(false, &json!({ "ro": true })));
+        assert!(rpc_read_only(true, &json!({ "ro": false })), "the connection's own mode still applies");
+        assert!(rpc_read_only(true, &json!({})));
     }
 
     #[test]

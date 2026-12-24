@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { settings } from "./settings.svelte";
+import { workspace } from "./workspace.svelte";
 import { notifyNative } from "../tauri/notify";
 
 export interface TermSession {
@@ -301,10 +302,12 @@ class TerminalStore {
   /** Push the session list (names + statuses) to the Rust bridge, debounced.
    *  No-op when the bridge is off (the command just updates a snapshot). */
   private syncTimer: ReturnType<typeof setTimeout> | undefined;
-  private syncBridge() {
+  syncBridge() {
     clearTimeout(this.syncTimer);
     this.syncTimer = setTimeout(() => {
       void invoke("bridge_sync", {
+        // This window's folder: the remote lists one project per window.
+        root: workspace.root,
         // Chat-UI sessions carry `kind`: the bridge shows them only to
         // companions that asked for them (capability "claude-ui").
         sessions: this.sessions.map((s) => ({
@@ -519,8 +522,9 @@ export const terminal = new TerminalStore();
 // "open" is handled by the main window only — the emit reaches every window,
 // and without the filter each one would spawn a tab. "close" is by unique id,
 // so exactly the window owning that session acts on it.
-void listen<{ agent: boolean }>("bridge://open", (e) => {
-  if (getCurrentWebviewWindow().label !== "main") return;
+void listen<{ agent: boolean; ws?: string }>("bridge://open", (e) => {
+  // The tab is for one window (project); the main window when none is named.
+  if (getCurrentWebviewWindow().label !== (e.payload.ws ?? "main")) return;
   settings.setTerminalOpen(true);
   terminal.create(e.payload.agent ? settings.agentCommand || "claude" : undefined);
 });
@@ -532,4 +536,15 @@ void listen<string>("bridge://remote-release", (e) => {
 });
 void listen<string>("bridge://close", (e) => {
   if (terminal.sessions.some((s) => s.id === e.payload)) terminal.close(e.payload);
+});
+void listen<{ id: string; name: string }>("bridge://rename", (e) => {
+  if (terminal.sessions.some((s) => s.id === e.payload.id)) terminal.rename(e.payload.id, e.payload.name);
+});
+
+// A folder change is a change the remote must hear about (project list).
+$effect.root(() => {
+  $effect(() => {
+    void workspace.root;
+    terminal.syncBridge();
+  });
 });
