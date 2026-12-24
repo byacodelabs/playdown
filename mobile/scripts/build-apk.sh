@@ -20,7 +20,10 @@ pnpm tauri android build --apk --target aarch64
 
 BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
 UNSIGNED=src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
-ALIGNED=$(mktemp -t playdown-aligned).apk
+# A template with X's: GNU mktemp (Linux, CI) refuses a name without them.
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/playdown-apk.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+ALIGNED="$WORK/aligned.apk"
 "$BT/zipalign" -f -p 4 "$UNSIGNED" "$ALIGNED"
 
 if [ -n "${UNSIGNED_ONLY:-}" ]; then
