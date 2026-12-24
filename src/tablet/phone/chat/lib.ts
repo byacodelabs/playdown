@@ -137,21 +137,9 @@ export function modeInfo(meta: Meta | null, v: string | undefined): [string | un
   return ms.find((m) => m[0] === v) || [v, v, "", false];
 }
 
-// ---- Markdown-lite: fenced code, headings, lists, pipe tables, `code`, **bold** ----
-export type Block =
-  | { k: "p"; text: string }
-  | { k: "code"; text: string }
-  | { k: "table"; text: string }
-  | { k: "list"; ord: boolean; items: string[] }
-  | { k: "h"; text: string };
+// ---- Paths in chat text (the rendering itself is lib/markdown/render.ts, as on the desktop) ----
 
-/** A web link or a path in text. `s` is what shows; `url` / `path` what a tap opens. */
-export type Inline =
-  | { k: "t"; s: string }
-  | { k: "code"; s: string; path?: PathRef }
-  | { k: "b"; s: string }
-  | { k: "url"; s: string; url: string };
-
+/** A path in a code span; `line` when it ends in `:12` or `#L12`. */
 export interface PathRef {
   raw: string;
   line?: number;
@@ -194,83 +182,6 @@ export function absPath(raw: string, cwd: string): string | null {
     else if (x && x !== ".") out.push(x);
   }
   return parts[0] + sep + out.join(sep);
-}
-
-/** split() puts the matches at the odd places: only those are code, bold or a link,
- *  so a lone ` or ** in plain text stays as typed. */
-const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|https?:\/\/[^\s<>"`]+)/;
-export function inline(s: string): Inline[] {
-  const out: Inline[] = [];
-  String(s)
-    .split(INLINE)
-    .forEach((p, i) => {
-      if (!p) return;
-      if (i % 2 === 0) return void out.push({ k: "t", s: p });
-      const c = p.charAt(0);
-      if (c === "`") {
-        const body = p.slice(1, -1);
-        const path = pathOf(body);
-        out.push(path ? { k: "code", s: body, path } : { k: "code", s: body });
-      } else if (c === "*") out.push({ k: "b", s: p.slice(2, -2) });
-      else if (c === "[") {
-        const m = /^\[([^\]]+)\]\((.+)\)$/.exec(p);
-        out.push(m ? { k: "url", s: m[1], url: m[2] } : { k: "t", s: p });
-      } else {
-        // A sentence's own punctuation is not part of the address.
-        const tail = /[.,;:!?)\]}'"]+$/.exec(p)?.[0] ?? "";
-        const url = tail ? p.slice(0, -tail.length) : p;
-        out.push({ k: "url", s: url, url });
-        if (tail) out.push({ k: "t", s: tail });
-      }
-    });
-  return out;
-}
-
-const LIST = /^\s*([-*]|\d+[.)])\s+/;
-export function markdown(text: string): Block[] {
-  const root: Block[] = [];
-  const lines = String(text).replace(/\r/g, "").split("\n");
-  let i = 0;
-  let para: string[] = [];
-  const flush = () => {
-    if (!para.length) return;
-    root.push({ k: "p", text: para.join("\n") });
-    para = [];
-  };
-  while (i < lines.length) {
-    const ln = lines[i];
-    if (/^\s*```/.test(ln)) {
-      flush();
-      const code: string[] = [];
-      i++;
-      while (i < lines.length && !/^\s*```/.test(lines[i])) code.push(lines[i++]);
-      i++;
-      root.push({ k: "code", text: code.join("\n") });
-    } else if (/^\s*\|/.test(ln)) {
-      flush();
-      const rows: string[] = [];
-      while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
-      root.push({ k: "table", text: rows.join("\n") });
-    } else if (LIST.test(ln)) {
-      flush();
-      const ord = /^\s*\d/.test(ln);
-      const items: string[] = [];
-      while (i < lines.length && LIST.test(lines[i])) items.push(lines[i++].replace(LIST, ""));
-      root.push({ k: "list", ord, items });
-    } else if (/^#{1,6}\s/.test(ln)) {
-      flush();
-      root.push({ k: "h", text: ln.replace(/^#{1,6}\s+/, "") });
-      i++;
-    } else if (!ln.trim()) {
-      flush();
-      i++;
-    } else {
-      para.push(ln);
-      i++;
-    }
-  }
-  flush();
-  return root;
 }
 
 /** One diff line (`[sign, text]`) as page.html `diffBlock()` shows it. */

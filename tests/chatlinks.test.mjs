@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { inline, pathOf, absPath } from "../src/tablet/phone/chat/lib.ts";
+import { pathOf, absPath } from "../src/tablet/phone/chat/lib.ts";
 
 // Paths in code spans (same rule as the desktop chat).
 assert.deepEqual(pathOf("src/a.ts:12:3"), { raw: "src/a.ts", line: 12 });
@@ -21,13 +21,4 @@ assert.equal(absPath("~/notes.md", "/tmp/proj"), null, "home cannot be told from
 assert.equal(absPath("a.ts", ""), null, "no folder to resolve against");
 assert.equal(absPath("src\\a.ts", "C:\\work\\p"), "C:\\work\\p\\src\\a.ts");
 
-// Inline: links, trailing punctuation, markdown links, code, bold.
-const k = (s) => inline(s).map((x) => x.k + ":" + x.s).join("|");
-assert.equal(k("see https://example.com/a?b=1."), "t:see |url:https://example.com/a?b=1|t:.");
-assert.equal(k("(https://x.io/y)"), "t:(|url:https://x.io/y|t:)");
-assert.deepEqual(inline("[docs](https://x.io/d)"), [{ k: "url", s: "docs", url: "https://x.io/d" }]);
-assert.deepEqual(inline("`src/a.ts:3`"), [{ k: "code", s: "src/a.ts:3", path: { raw: "src/a.ts", line: 3 } }]);
-assert.deepEqual(inline("`npm i`"), [{ k: "code", s: "npm i" }]);
-assert.equal(k("a **b** c"), "t:a |b:b|t: c");
-assert.equal(k("a lone ` tick"), "t:a lone ` tick");
 console.log("chatlinks ok");

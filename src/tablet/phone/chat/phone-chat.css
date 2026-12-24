@@ -300,12 +300,33 @@
 }
 .pdc .div:before, .pdc .div:after { content: ""; flex: 1; height: 1px; background: var(--c-border); }
 .pdc .div span { padding: 0 10px; }
+.pdc .md.markdown-body {
+  --border: var(--c-border); --text: var(--c-text); --text-muted: var(--c-muted); --text-faint: var(--c-faint);
+  --accent: var(--c-accent); --bg-elev: var(--c-elev); --code-bg: var(--c-inset); --code-inline: var(--c-soft);
+  --mono: ui-monospace, Menlo, monospace; --radius: 8px; --fm-bg: var(--c-elev); --fm-border: var(--c-border);
+  max-width: none; margin-left: 0; margin-right: 0; color: inherit;
+}
 .pdc .md { font-size: 15px; line-height: 1.5; word-break: break-word; -webkit-user-select: text; user-select: text; margin-bottom: 8px; }
 .pdc .md p { margin: 0 0 8px; }
 .pdc .md p:last-child, .pdc .md ul:last-child { margin-bottom: 0; }
 .pdc .md ul, .pdc .md ol { margin: 0 0 8px; padding-left: 22px; }
 .pdc .md li { margin-bottom: 3px; }
-.pdc .md h4 { font-size: 15px; font-weight: 800; margin: 10px 0 4px; }
+.pdc .md h1, .pdc .md h2, .pdc .md h3, .pdc .md h4, .pdc .md h5, .pdc .md h6 {
+  font-size: 15px; font-weight: 800; line-height: 1.4; margin: 10px 0 4px; padding: 0; border: none; color: inherit;
+}
+.pdc .md h1 { font-size: 17px; }
+.pdc .md h2 { font-size: 16px; }
+.pdc .md > :first-child { margin-top: 0; }
+.pdc .md li > ul, .pdc .md li > ol { margin: 3px 0 0; }
+.pdc .md blockquote { margin: 0 0 8px; padding: 0 12px; border-left: 3px solid var(--c-border); color: var(--c-muted); }
+.pdc .md hr { height: 1px; margin: 12px 0; background: var(--c-border); border: none; }
+.pdc .md a { color: var(--c-accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--c-accent) 45%, transparent); text-underline-offset: 2px; overflow-wrap: anywhere; }
+.pdc .md img { max-width: 100%; }
+/* Tables: the desktop rule (a block that scrolls sideways), but cells wrap while they can. */
+.pdc .md table { width: auto; max-width: 100%; margin: 0 0 8px; font-size: 13.5px; line-height: 1.4; word-break: normal; overflow-wrap: break-word; -webkit-overflow-scrolling: touch; }
+.pdc .md th, .pdc .md td { padding: 6px 10px; vertical-align: top; }
+.pdc .md td { min-width: 6em; }
+.pdc .md th { background: var(--c-soft); text-align: left; }
 .pdc .md code {
   font: 12.5px ui-monospace, Menlo, monospace; background: var(--c-soft);
   padding: 1px 5px; border-radius: 4px; color: var(--c-code);
@@ -413,7 +434,6 @@
 .pdc .div.day { margin-top: 18px; }
 /* A web link or a path in the text: tap to open. */
 .pdc .md .lk { color: var(--c-accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--c-accent) 45%, transparent); text-underline-offset: 2px; cursor: pointer; overflow-wrap: anywhere; }
-.pdc .md button.lk { display: inline; padding: 0; border: none; background: none; font: inherit; text-align: inherit; }
 .pdc .md code.lk { text-decoration: none; border-bottom: 1px dotted var(--c-accent); }
 
 .pdc #pend { flex-shrink: 0; max-height: 52%; overflow-y: auto; -webkit-overflow-scrolling: touch; }

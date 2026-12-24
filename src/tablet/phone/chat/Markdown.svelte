@@ -1,25 +1,62 @@
 <script lang="ts">
-  // page.html `markdown()`: fenced code, headings, lists, pipe tables, `code`,
-  // **bold**. All of it as text. Written without whitespace between nodes:
-  // code blocks keep it as typed.
-  import { markdown, inline } from "./lib";
+  // The same renderer as the desktop chat (lib/markdown/render.ts: markdown-it with tables,
+  // task lists, highlighted code), so a message reads the same on both. What is added here is
+  // the touch side: a tap on a link opens the browser, a tap on a path opens the file.
+  import { onMount } from "svelte";
+  import { ensureHighlighter, render } from "../../../lib/markdown/render";
   import { chatCtx } from "./ctx.svelte";
+  import { pathOf } from "./lib";
 
   let { text, cls = "" }: { text: string; cls?: string } = $props();
-  const blocks = $derived(markdown(text));
   const c = chatCtx();
 
-  // One handler for every link and path in the text (a tap, not a hover).
-  function tap(e: MouseEvent) {
-    const el = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-url], [data-path]");
+  let highlighted = $state(false);
+  onMount(() => {
+    void ensureHighlighter().then(() => (highlighted = true));
+  });
+
+  const html = $derived.by(() => {
+    void highlighted; // render again once code highlighting has loaded
+    // linkify turns file names like CLAUDE.md into links (.md is a domain): keep only
+    // links written with a scheme (as the desktop chat does).
+    return render(text).html.replace(/<a href="https?:\/\/([^"]+)">\1<\/a>/g, "$1");
+  });
+
+  // A code span that looks like a path is tappable (the desktop checks that it exists
+  // by asking the computer; here the tap does, and says so when it is not there).
+  let box: HTMLElement | undefined = $state();
+  $effect(() => {
+    void html;
+    const el = box;
     if (!el) return;
-    e.preventDefault();
-    if (el.dataset.url) c.openLink(el.dataset.url);
-    else c.openPath(el.dataset.path!, el.dataset.line ? Number(el.dataset.line) : undefined);
+    for (const code of el.querySelectorAll<HTMLElement>("code")) {
+      if (code.closest("pre")) continue;
+      const ref = pathOf(code.textContent ?? "");
+      if (!ref) continue;
+      code.classList.add("lk");
+      code.dataset.path = ref.raw;
+      if (ref.line) code.dataset.line = String(ref.line);
+    }
+  });
+
+  // One handler for every link and path in the text.
+  function tap(e: MouseEvent) {
+    const t = e.target as HTMLElement | null;
+    const a = t?.closest<HTMLAnchorElement>("a[href]");
+    if (a) {
+      e.preventDefault();
+      const href = a.getAttribute("href") ?? "";
+      if (/^(https?:|mailto:|tel:)/i.test(href)) c.openLink(href);
+      else if (!href.startsWith("#")) c.openPath(href); // a link to a file in the project
+      return;
+    }
+    const el = t?.closest<HTMLElement>("[data-path]");
+    if (el) {
+      e.preventDefault();
+      c.openPath(el.dataset.path!, el.dataset.line ? Number(el.dataset.line) : undefined);
+    }
   }
 </script>
 
-{#snippet inl(s: string)}{#each inline(s) as x}{#if x.k === "code"}{#if x.path}<code class="lk" data-path={x.path.raw} data-line={x.path.line}>{x.s}</code>{:else}<code>{x.s}</code>{/if}{:else if x.k === "url"}<button type="button" class="lk" data-url={x.url}>{x.s}</button>{:else if x.k === "b"}<b>{x.s}</b>{:else}{x.s}{/if}{/each}{/snippet}
-
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class={"md" + cls} onclick={tap}>{#each blocks as b}{#if b.k === "p"}<p>{@render inl(b.text)}</p>{:else if b.k === "code"}<pre><code>{b.text}</code></pre>{:else if b.k === "table"}<pre>{b.text}</pre>{:else if b.k === "list"}{#if b.ord}<ol>{#each b.items as it}<li>{@render inl(it)}</li>{/each}</ol>{:else}<ul>{#each b.items as it}<li>{@render inl(it)}</li>{/each}</ul>{/if}{:else}<h4>{@render inl(b.text)}</h4>{/if}{/each}</div>
+<div class={"md markdown-body" + cls} bind:this={box} onclick={tap}>{@html html}</div>
