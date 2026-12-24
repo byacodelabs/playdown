@@ -297,6 +297,12 @@ impl BridgeHub {
             .collect()
     }
 
+    /// The folders open in Playdown, one per window that has one. A view-only
+    /// device reads only inside these (rpc.rs).
+    fn open_roots(&self) -> Vec<String> {
+        self.windows.lock().unwrap().values().map(|w| w.root.clone()).filter(|r| !r.is_empty()).collect()
+    }
+
     /// `workspaces` line: one entry per open window.
     fn workspaces_event(&self) -> String {
         let wins = self.windows.lock().unwrap();
@@ -863,12 +869,19 @@ async fn serve_client(
                                 Ok(serde_json::Value::Null)
                             }
                             (Some(c), _) if fs_watchers.len() < 16 || fs_watchers.contains_key(&c) => {
-                                match req["args"]["path"].as_str() {
-                                    Some(p) => crate::rpc::start_watch(c, p, rpc_tx.clone()).map(|w| {
+                                // A view-only device watches only a folder it may look at.
+                                let may = if rpc_read_only(rpc_view_only, &req) {
+                                    crate::rpc::look_only_may("fs_watch", &req["args"], &hub.open_roots())
+                                } else {
+                                    Ok(())
+                                };
+                                match (may, req["args"]["path"].as_str()) {
+                                    (Err(e), _) => Err(e),
+                                    (Ok(()), Some(p)) => crate::rpc::start_watch(c, p, rpc_tx.clone()).map(|w| {
                                         fs_watchers.insert(c, w); // replaces this device's earlier folder
                                         serde_json::Value::Null
                                     }),
-                                    None => Err("missing argument: path".into()),
+                                    (Ok(()), None) => Err("missing argument: path".into()),
                                 }
                             }
                             (None, _) => Err("no device".into()),
@@ -909,10 +922,12 @@ async fn serve_client(
                         let (rid, cid) = (req["rid"].clone(), req["cid"].clone());
                         let cmd = req["cmd"].as_str().unwrap_or("").to_string();
                         let args = req["args"].clone();
-                        let (tx, slots, view_only) = (rpc_tx.clone(), rpc_slots.clone(), rpc_read_only(rpc_view_only, &req));
+                        // A view-only device reads only inside the folders open right now.
+                        let look_only = rpc_read_only(rpc_view_only, &req).then(|| hub.open_roots());
+                        let (tx, slots) = (rpc_tx.clone(), rpc_slots.clone());
                         tauri::async_runtime::spawn(async move {
                             let _slot = slots.acquire_owned().await;
-                            let res = crate::rpc::call(&cmd, args, view_only).await;
+                            let res = crate::rpc::call(&cmd, args, look_only.as_deref()).await;
                             let _ = tx.send(crate::rpc::reply(&rid, &cid, res)).await;
                         });
                     }

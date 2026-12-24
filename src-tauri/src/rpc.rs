@@ -8,6 +8,10 @@
 //! Two classes: `Read` and `Write`. A companion that says it is view-only is
 //! refused every `Write` here as well as in the companion itself, so one bug
 //! in either layer does not make a view-only device writable.
+//!
+//! A view-only device also reads only inside the folders that are open in
+//! Playdown (`look_only_may`): it is paired to look at the work on screen, not
+//! at every file the user can read.
 
 use serde_json::{json, Value};
 
@@ -86,6 +90,65 @@ fn upload_name(raw: &str) -> Result<String, String> {
         return Err(format!("not a file name: {raw:?}"));
     }
     Ok(name.to_string())
+}
+
+// ---- what a view-only device may read --------------------------------------
+
+/// The answer to a view-only device that asks about a path outside the open
+/// folders. The same for a path that exists and one that does not.
+pub const OUTSIDE: &str = "outside the folders open in Playdown";
+
+/// Where `path` really is, with links and `..` followed. A path that does not
+/// exist is followed as far as it does exist. `None`: not absolute, or it
+/// cannot be pinned down (a `..` after a folder that is not there).
+fn real_path(path: &str) -> Option<std::path::PathBuf> {
+    let asked = std::path::Path::new(path);
+    if !asked.is_absolute() {
+        return None;
+    }
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    let mut at = asked;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(at) {
+            return Some(missing.iter().rev().fold(real, |p, name| p.join(name)));
+        }
+        // `file_name` is `None` for a path that ends in `..`: refused, not guessed.
+        missing.push(at.file_name()?.to_owned());
+        at = at.parent()?;
+    }
+}
+
+/// Is `path` inside one of `roots` (the folders open in Playdown)? Compared by
+/// where both really are, so a link that leads out of a folder is outside.
+pub fn in_open_folder(path: &str, roots: &[String]) -> bool {
+    let Some(real) = real_path(path) else { return false };
+    roots
+        .iter()
+        .filter(|r| !r.is_empty())
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .any(|root| real.starts_with(root))
+}
+
+/// The paths a read command looks at, from its arguments.
+fn looked_at(cmd: &str, args: &Value) -> Result<Vec<String>, String> {
+    Ok(match cmd {
+        "list_dir_tree" | "is_dir" | "read_file" | "fs_read_stamped" | "read_image_data_url" | "is_git_repo" | "fs_watch" => {
+            vec![s(args, "path")?]
+        }
+        "search_in_files" => vec![s(args, "root")?],
+        "git_head_content" => vec![s(args, "root")?, s(args, "path")?],
+        _ => Vec::new(),
+    })
+}
+
+/// May a view-only device run this read command? Only when every path it
+/// looks at is inside a folder open in Playdown.
+pub fn look_only_may(cmd: &str, args: &Value, roots: &[String]) -> Result<(), String> {
+    if looked_at(cmd, args)?.iter().all(|p| in_open_folder(p, roots)) {
+        Ok(())
+    } else {
+        Err(OUTSIDE.into())
+    }
 }
 
 // ---- watching a folder for one device -------------------------------------
@@ -177,13 +240,18 @@ pub fn start_watch(cid: u64, path: &str, tx: tokio::sync::mpsc::Sender<String>) 
     Ok(watcher)
 }
 
-/// Run one allowlisted command. `view_only`: the caller may not use `Write`.
-pub async fn call(cmd: &str, args: Value, view_only: bool) -> Result<Value, String> {
+/// Run one allowlisted command. `look_only`: the caller is view-only. It may
+/// not use `Write`, and it reads only inside these folders (the ones open in
+/// Playdown). `None`: the caller may do everything on the list.
+pub async fn call(cmd: &str, args: Value, look_only: Option<&[String]>) -> Result<Value, String> {
     let Some(class) = class(cmd) else {
         return Err(format!("not available remotely: {cmd}"));
     };
-    if class == Class::Write && view_only {
-        return Err("this device is view-only".into());
+    if let Some(roots) = look_only {
+        if class == Class::Write {
+            return Err("this device is view-only".into());
+        }
+        look_only_may(cmd, &args, roots)?;
     }
     match cmd {
         "list_dir_tree" => ser(crate::list_dir_tree(s(&args, "path")?).await?),
@@ -221,8 +289,13 @@ pub async fn call(cmd: &str, args: Value, view_only: bool) -> Result<Value, Stri
         }
         "agent_usage" => {
             let cwds: Vec<String> = serde_json::from_value(args["cwds"].clone()).unwrap_or_default();
+            // A view-only device: only the folders it may look at.
+            let seen = |c: &String| match look_only {
+                Some(roots) => in_open_folder(c, roots),
+                None => true,
+            };
             // A bounded list: a device cannot make this scan unbounded folders.
-            ser(crate::agent_usage::agent_usage(cwds.into_iter().take(16).collect()).await)
+            ser(crate::agent_usage::agent_usage(cwds.into_iter().filter(seen).take(16).collect()).await)
         }
         "agent_providers" => ser(crate::agent_setup::agent_providers().await),
         "default_shell" => ser(crate::terminal::default_shell()),
@@ -302,7 +375,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let data = base64::engine::general_purpose::STANDARD.encode(b"hi");
         let dir = d.to_string_lossy().to_string();
-        let up = |name: &str| rt.block_on(call("import_file", json!({ "dir": dir, "name": name, "dataBase64": data }), false));
+        let up = |name: &str| rt.block_on(call("import_file", json!({ "dir": dir, "name": name, "dataBase64": data }), None));
         let first = up("photo.png").unwrap();
         assert_eq!(std::fs::read(first.as_str().unwrap()).unwrap(), b"hi");
         assert!(up("photo.png").unwrap().as_str().unwrap().ends_with("photo (1).png"), "a taken name gets a number");
@@ -327,7 +400,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         for w in ["write_file", "fs_write_stamped", "create_file", "create_dir", "rename_path", "delete_path", "kill_process", "import_file"] {
             assert_eq!(class(w), Some(Class::Write), "{w}");
-            let r = rt.block_on(call(w, json!({ "path": "/tmp/never", "contents": "x" }), true));
+            let r = rt.block_on(call(w, json!({ "path": "/tmp/never", "contents": "x" }), Some(&[])));
             assert_eq!(r.unwrap_err(), "this device is view-only", "{w}");
         }
     }
@@ -365,21 +438,90 @@ mod tests {
         let root = d.to_str().unwrap().to_string();
         let sub = d.join("src");
         let file = sub.join("a.ts");
+        // A view-only device with this folder open in Playdown.
+        let open = [root.clone()];
+        let look = Some(&open[..]);
         rt.block_on(async {
-            call("create_dir", json!({ "path": sub.to_str().unwrap() }), false).await.unwrap();
-            call("create_file", json!({ "path": file.to_str().unwrap() }), false).await.unwrap();
-            call("write_file", json!({ "path": file.to_str().unwrap(), "contents": "hello" }), false).await.unwrap();
-            assert_eq!(call("read_file", json!({ "path": file.to_str().unwrap() }), true).await.unwrap(), json!("hello"));
-            assert_eq!(call("is_dir", json!({ "path": root }), true).await.unwrap(), json!(true));
-            let tree = call("list_dir_tree", json!({ "path": root }), true).await.unwrap();
+            call("create_dir", json!({ "path": sub.to_str().unwrap() }), None).await.unwrap();
+            call("create_file", json!({ "path": file.to_str().unwrap() }), None).await.unwrap();
+            call("write_file", json!({ "path": file.to_str().unwrap(), "contents": "hello" }), None).await.unwrap();
+            assert_eq!(call("read_file", json!({ "path": file.to_str().unwrap() }), look).await.unwrap(), json!("hello"));
+            assert_eq!(call("is_dir", json!({ "path": root }), look).await.unwrap(), json!(true));
+            let tree = call("list_dir_tree", json!({ "path": root }), look).await.unwrap();
             assert_eq!(tree["nodes"][0]["name"], "src");
-            let hits = call("search_in_files", json!({ "root": root, "query": "HELLO" }), true).await.unwrap();
+            let hits = call("search_in_files", json!({ "root": root, "query": "HELLO" }), look).await.unwrap();
             assert_eq!(hits[0]["text"], "hello");
             let to = sub.join("b.ts");
-            call("rename_path", json!({ "from": file.to_str().unwrap(), "to": to.to_str().unwrap() }), false).await.unwrap();
+            call("rename_path", json!({ "from": file.to_str().unwrap(), "to": to.to_str().unwrap() }), None).await.unwrap();
             assert!(to.exists() && !file.exists());
-            assert!(call("read_file", json!({}), true).await.unwrap_err().contains("missing argument"));
+            assert!(call("read_file", json!({}), look).await.unwrap_err().contains("missing argument"));
         });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_view_only_device_reads_only_inside_the_open_folders() {
+        let d = scratch("look");
+        let open = d.join("open");
+        let other = d.join("other");
+        std::fs::create_dir_all(open.join("src")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(open.join("src/a.ts"), "inside").unwrap();
+        std::fs::write(other.join("secret.txt"), "outside").unwrap();
+        // A link inside the open folder that leads out of it.
+        std::os::unix::fs::symlink(&other, open.join("way-out")).unwrap();
+        let p = |x: &std::path::Path| x.to_str().unwrap().to_string();
+        let roots = [p(&open)];
+
+        assert!(in_open_folder(&p(&open), &roots), "the folder itself");
+        assert!(in_open_folder(&p(&open.join("src/a.ts")), &roots));
+        assert!(in_open_folder(&p(&open.join("src/not-there-yet.ts")), &roots), "a missing file in it");
+        assert!(in_open_folder(&p(&open.join("gone/deeper/x.ts")), &roots), "under a missing folder in it");
+        for outside in [
+            p(&other.join("secret.txt")),
+            p(&open.join("../other/secret.txt")),
+            p(&open.join("way-out/secret.txt")),
+            p(&open.join("way-out")),
+            p(&open.join("gone/../../other/secret.txt")),
+            format!("{}x", p(&open)),
+            p(&d),
+            "src/a.ts".to_string(),
+            String::new(),
+        ] {
+            assert!(!in_open_folder(&outside, &roots), "{outside:?} is outside");
+        }
+        assert!(!in_open_folder(&p(&open.join("src/a.ts")), &[]), "no folder open: nothing");
+        assert!(!in_open_folder(&p(&open.join("src/a.ts")), &[String::new()]), "a window without a folder opens nothing");
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let look = Some(&roots[..]);
+            let secret = p(&other.join("secret.txt"));
+            for (cmd, args) in [
+                ("read_file", json!({ "path": secret })),
+                ("fs_read_stamped", json!({ "path": secret })),
+                ("read_image_data_url", json!({ "path": secret })),
+                ("is_dir", json!({ "path": p(&other) })),
+                ("is_dir", json!({ "path": p(&d.join("never-was")) })),
+                ("list_dir_tree", json!({ "path": p(&other) })),
+                ("is_git_repo", json!({ "path": p(&other) })),
+                ("search_in_files", json!({ "root": p(&other), "query": "outside" })),
+                ("git_head_content", json!({ "root": p(&other), "path": secret })),
+                ("git_head_content", json!({ "root": p(&open), "path": secret })),
+                ("read_file", json!({ "path": p(&open.join("way-out/secret.txt")) })),
+            ] {
+                assert_eq!(call(cmd, args.clone(), look).await.unwrap_err(), OUTSIDE, "{cmd} {args}");
+            }
+            // The same calls from a device that may do everything are answered.
+            assert_eq!(call("read_file", json!({ "path": secret }), None).await.unwrap(), json!("outside"));
+            // What needs no path stays open to a view-only device.
+            assert!(call("default_shell", json!({}), look).await.is_ok());
+        });
+        assert_eq!(look_only_may("fs_watch", &json!({ "path": p(&other) }), &roots).unwrap_err(), OUTSIDE);
+        assert!(look_only_may("fs_watch", &json!({ "path": p(&open) }), &roots).is_ok());
+        assert!(look_only_may("fs_watch", &json!({}), &roots).unwrap_err().contains("missing argument"));
+        assert!(look_only_may("sys_sample", &json!({}), &[]).is_ok());
         let _ = std::fs::remove_dir_all(&d);
     }
 

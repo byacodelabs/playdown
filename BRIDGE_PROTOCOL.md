@@ -98,6 +98,8 @@ Companion → Playdown:
 
 `ro: true` means the device behind this call is view-only: writes are refused even when the connection itself may write. A call is read-only if the connection's `view_only` or `ro` says so. `cid` is the companion's own id for the device (never taken from the device).
 
+A read-only call is also held to the folders that are open in Playdown right now (the `root` of each entry in `workspaces`): `list_dir_tree`, `is_dir`, `read_file`, `fs_read_stamped`, `read_image_data_url`, `is_git_repo`, `search_in_files`, `git_head_content` and `fs_watch` answer `ok: false`, `error: "outside the folders open in Playdown"` for any other path, whether it exists or not. Paths are compared by where they really are, so `..` and a link that leads out of a folder do not get around it; links inside an open folder are followed by the tree and the search, as in Playdown itself. `agent_usage` leaves out folders that are not open. With no folder open a read-only device reads no file at all. A device that may write is not held to the open folders: it can type in a terminal, which reaches every file anyway.
+
 Playdown → companion: `{ "ev": "rpc_result", "rid", "cid", "ok": true, "result": ... }` or `{ ..., "ok": false, "error": "..." }`. The companion hands it only to the device with that `cid`.
 
 `fs_read_stamped` returns `{ text, stamp }`; `fs_write_stamped` takes `expect` (the stamp from the read) and returns `{ stamp }`, or `{ conflict }` when the file changed since, without writing.
