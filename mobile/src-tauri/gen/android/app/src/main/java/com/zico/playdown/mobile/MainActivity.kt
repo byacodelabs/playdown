@@ -15,10 +15,13 @@ class MainActivity : TauriActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
-    // A tablet is used landscape, a phone portrait; no "rotate your device" screen.
-    // (From Android 16 a tablet may ignore this for apps targeting 36+.)
+    // A tablet turns freely (landscape shows files, the chat and the sessions side by side);
+    // a phone stays portrait, so there is no "rotate your device" screen. The line between
+    // them is 480dp, not 600dp: an 8" tablet is only about 530dp wide at its narrowest and
+    // must not be treated as a phone. (From Android 16 a tablet may ignore this for apps
+    // targeting 36+.)
     requestedOrientation =
-      if (resources.configuration.smallestScreenWidthDp >= 600) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+      if (resources.configuration.smallestScreenWidthDp >= 480) ActivityInfo.SCREEN_ORIENTATION_FULL_USER
       else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
     super.onCreate(savedInstanceState)
     // Edge to edge: keep the page clear of the status/navigation bars and, with

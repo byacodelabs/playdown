@@ -166,6 +166,7 @@
 .pdc {
   flex: 1;
   min-height: 0;
+  min-width: 0; /* a flex row (the tablet panel) must not grow past its space for a wide child */
   height: 100%;
   display: flex;
   flex-direction: column;
