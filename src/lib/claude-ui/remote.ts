@@ -5,8 +5,11 @@
 // while no phone is watching a session.
 
 import { invoke } from "@tauri-apps/api/core";
+import { homeDir } from "@tauri-apps/api/path";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { settings } from "../stores/settings.svelte";
 import { terminal } from "../stores/terminal.svelte";
+import { workspace } from "../stores/workspace.svelte";
 import { claudeUi } from "./store.svelte";
 import type { ClaudeUiSession } from "./session.svelte";
 import type { Pic, Row, ToolRow, Turn } from "./model.svelte";
@@ -14,6 +17,7 @@ import type { Json, PermissionRequest } from "./protocol";
 import { MODE_INFO } from "./protocol";
 import { agentFailed, agentLine, agentRunning, phaseView, wfRunning, type WfState } from "./workflow";
 import { CidLog, cidOf, firstChanged, haveOf, pageRange, slicePage, stamp, windowHashes } from "./sync";
+import { sameModel } from "./usage";
 import { BG_LABEL, EFFORT_LEVELS, agentStep, alwaysLabel, bgPhase, hiddenTool, isAgentTool, localReply, modelChoices, prettyModel, splitAttached, toolDiff, toolTitle } from "./tools";
 
 /** Only the recent turns go to a phone with every update; older ones it asks
@@ -254,6 +258,11 @@ function simpleMeta(s: ClaudeUiSession): Json {
     err: s.error,
     // A phone keeps its copy of the chat under this (the row id changes when Playdown restarts).
     ...(s.sessionId ? { sid: s.sessionId } : {}),
+    // Session meters: when the chat was opened, the model's context window
+    // (for "context used %" with `tok`), and the run's token totals (usage.ts).
+    t0: s.openedAt,
+    ...(c.contextWindow && sameModel(c.contextFor, c.model) ? { ctx: c.contextWindow } : {}),
+    ...(c.tokensIn || c.tokensOut ? { in: c.tokensIn, out: c.tokensOut } : {}),
     models: modelChoices(c.models).map((m) => ({ v: m.value, t: m.title, s: m.sub, e: m.earlier })),
     levels: EFFORT_LEVELS.map((l) => [l.v, l.label]),
     modes: MODE_INFO.map((m) => [m.mode, m.label, m.hint, !!m.danger]),
@@ -454,32 +463,79 @@ async function sendPage(s: ClaudeUiSession, m: Req) {
   void invoke("bridge_ui_page", { id: s.id, before, from: page.from, n: all.length, turns: page.turns }).catch(() => {});
 }
 
-/** Past Claude sessions of the open folder, for a phone's "Resume" list. */
-async function sendHistory() {
-  const cwd = await claudeUi.folder();
-  if (!cwd) return;
-  interface Hist { id: string; title: string; lastPrompt?: string; modified: number; size: number }
-  const all = await invoke<Hist[]>("claude_history_list", { cwd }).catch(() => [] as Hist[]);
+/** A phone's request id (`q` on `ui_history`), echoed so it can tell its answer. */
+const requestIdOf = (v: unknown): string | number | undefined =>
+  isStr(v, 64) ? v : typeof v === "number" && Number.isFinite(v) ? v : undefined;
+
+const isWholeNumber = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
+
+/** A folder a phone named: a full path (on this computer). */
+const folderOf = (v: unknown): string | undefined => (isStr(v, 4096) && (v.startsWith("/") || /^[A-Za-z]:[\\/]/.test(v)) ? v : undefined);
+
+/** Past Claude sessions for a phone's "Resume" list: of this window's folder,
+ *  or of the folder it named (`cwd`, a folder no window has; a look-only
+ *  device was stopped at the bridge unless it is open). A page at a time
+ *  (`limit`, after `before` / `bid`), searched for `find`. Answers go to every
+ *  phone: `q` and `ws` are echoed so each takes its own. */
+async function sendHistory(m: Req) {
+  const q = requestIdOf(m.q);
+  const named = m.cwd != null;
+  const asked = folderOf(m.cwd);
+  const ws = named ? undefined : getCurrentWebviewWindow().label;
+  const find = isStr(m.find, 200) && m.find.trim() ? m.find.trim() : undefined;
+  const answer = (cwd: string, sessions: unknown[], extra: { more?: boolean; next?: unknown; error?: string } = {}) =>
+    void invoke("bridge_ui_history", { cwd, sessions, ws, q, find, more: extra.more ?? null, next: extra.next ?? null, error: extra.error ?? null }).catch(() => {});
+  if (named && !asked) return answer(isStr(m.cwd, 4096) ? m.cwd : "", [], { error: "the folder must be a full path" });
+  if (!asked && workspace.host) return answer(workspace.root ?? "", [], { error: "Claude UI sessions run on this computer. Use a terminal for server folders." });
+  const cwd = asked ?? workspace.root ?? (await homeDir().catch(() => null));
+  if (!cwd) return answer("", [], { error: "no folder" });
+  interface Row { id: string; title: string; lastPrompt?: string; modified: number; size: number; firstPrompt?: string | null; count?: number; branch?: string | null }
+  interface Page { rows: Row[]; more: boolean; next: { m: number; id: string } | null }
+  let page: Page;
+  try {
+    page = await invoke<Page>("claude_history_page", {
+      cwd,
+      find: find ?? null,
+      before: isWholeNumber(m.before) ? m.before : null,
+      bid: isStr(m.bid, 64) ? m.bid : null,
+      limit: isWholeNumber(m.limit) && m.limit > 0 ? Math.min(m.limit, 200) : null,
+    });
+  } catch (e) {
+    return answer(cwd, [], { error: String(e) });
+  }
   // Rows already open as a chat, by Claude session id: the phone jumps to them.
   const open = new Map<string, string>();
   for (const r of terminal.sessions) {
     const sid = r.kind === "claude-ui" ? claudeUi.get(r.id)?.sessionId : undefined;
     if (sid) open.set(sid, r.id);
   }
-  const sessions = all.slice(0, 60).map((h) => ({
-    id: h.id,
-    t: clip(h.title, 120),
-    p: clip(h.lastPrompt ?? "", 160),
-    m: h.modified,
-    sz: h.size,
-    rid: open.get(h.id) ?? null,
-  }));
-  void invoke("bridge_ui_history", { cwd, sessions }).catch(() => {});
+  const sessions = page.rows.map((h) => {
+    const row: Json = {
+      id: h.id,
+      t: clip(h.title, 120),
+      p: clip(h.lastPrompt ?? "", 160),
+      m: h.modified,
+      sz: h.size,
+      rid: open.get(h.id) ?? null,
+      c: h.count ?? 0,
+    };
+    if (h.firstPrompt) row.f = clip(h.firstPrompt, 160);
+    if (h.branch) row.br = clip(h.branch, 120);
+    return row;
+  });
+  answer(cwd, sessions, { more: page.more, next: page.more ? page.next : null });
+}
+
+/** What became of a phone's Allow / Deny (`ui_answer`): to every phone, as the
+ *  one that answered from its session list is not watching the chat. */
+function answered(id: string, req: unknown, ok: boolean, why?: "stale") {
+  if (!isStr(req, 128)) return;
+  void invoke("bridge_ui_answer", { id, req, ok, why: why ?? null }).catch(() => {});
 }
 
 export async function handleUi(m: Req) {
   if (m.op === "ui_history") {
-    await sendHistory();
+    await sendHistory(m);
     return;
   }
   if (m.op === "ui_open") {
@@ -514,7 +570,11 @@ export async function handleUi(m: Req) {
       break;
     case "ui_allow": {
       const req = pending();
-      if (!req) break;
+      // Answered already (here or on another device), or never asked: nothing waits under it.
+      if (!req) {
+        answered(s.id, m.req, false, "stale");
+        break;
+      }
       const answers = answersOf(m.answers);
       const mode = typeof m.mode === "string" && MODE_INFO.some((x) => x.mode === m.mode) ? m.mode : undefined;
       void s.allow(req, {
@@ -522,13 +582,18 @@ export async function handleUi(m: Req) {
         setMode: mode,
         updatedInput: answers ? { ...req.input, answers } : undefined,
       });
+      answered(s.id, m.req, true);
       break;
     }
     case "ui_deny": {
       const req = pending();
-      if (!req) break;
+      if (!req) {
+        answered(s.id, m.req, false, "stale");
+        break;
+      }
       const why = isStr(m.message, 2000) ? m.message.trim() : "";
       void s.deny(req, why ? `The user said: ${why}` : "The user declined this action.");
+      answered(s.id, m.req, true);
       break;
     }
     case "ui_pic": {

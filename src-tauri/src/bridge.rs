@@ -34,6 +34,42 @@ pub struct SessionInfo {
     /// Set by the hub, never by the frontend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ws: Option<String>,
+    /// Chat-UI sessions: the first request waiting for an answer, small
+    /// (`{ r, n, v?, d?, cmd?, q?: [first question], plan?: true }`), so a
+    /// phone can show it and answer it without attaching.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pv: Option<serde_json::Value>,
+    /// Chat-UI sessions: the running workflow, `{ nm, cur, of, el }`. The
+    /// frontend sends its start time (`t0`); the hub turns it into how long
+    /// it has run (`el`) each time the list goes out (`all_sessions`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wf: Option<serde_json::Value>,
+    /// When the session entered its current `status` (ms since the epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    /// A terminal that was started with the agent command (`claude …`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<bool>,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// A session row's workflow as it goes out: `t0` (the frontend's start time)
+/// becomes `el`, how long it has run at `now`, in whole 5 s steps like every
+/// other running time a phone gets. Without a usable `t0` there is no `el`.
+fn wf_on_wire(wf: &serde_json::Value, now: u64) -> serde_json::Value {
+    let mut out = wf.clone();
+    if let Some(o) = out.as_object_mut() {
+        if let Some(t0) = o.remove("t0").and_then(|t| t.as_u64()).filter(|t| *t > 0) {
+            o.insert("el".into(), json!(now.saturating_sub(t0) / 5000 * 5000));
+        }
+    }
+    out
 }
 
 /// One Playdown window: its folder and the sessions its tabs hold.
@@ -157,6 +193,30 @@ fn ui_page_event(id: &str, before: u64, from: u64, n: u64, turns: &serde_json::V
     json!({ "ev": "ui_page", "id": id, "before": before, "from": from, "n": n, "turns": turns }).to_string()
 }
 
+/// `ui_answer`: what became of an Allow / Deny (`ok: false` with `why`:
+/// `stale` when nothing waits under that `req` any more, `gone` when there is
+/// no such chat).
+fn ui_answer_event(id: &str, req: &str, ok: bool, why: Option<&str>) -> String {
+    let mut ev = json!({ "ev": "ui_answer", "id": id, "req": req, "ok": ok });
+    if let Some(why) = why {
+        ev["why"] = json!(why);
+    }
+    ev.to_string()
+}
+
+/// The `ui_history` event, built from what the frontend found. `extra`
+/// carries the optional fields (`ws`, `q`, `find`, `more`, `next`, `error`);
+/// nulls are left out, so an older companion sees the event it knew.
+fn ui_history_event(cwd: &str, sessions: &serde_json::Value, extra: &[(&str, Option<serde_json::Value>)]) -> String {
+    let mut ev = json!({ "ev": "ui_history", "cwd": cwd, "sessions": sessions });
+    for (k, v) in extra {
+        if let Some(v) = v.as_ref().filter(|v| !v.is_null()) {
+            ev[*k] = v.clone();
+        }
+    }
+    ev.to_string()
+}
+
 /// `ui_ack`: what became of a phone's message (chat sync v2).
 fn ui_ack_event(id: &str, cid: &str, ok: bool, why: Option<&str>) -> String {
     let mut ev = json!({ "ev": "ui_ack", "id": id, "cid": cid, "ok": ok });
@@ -220,6 +280,9 @@ pub struct BridgeHub {
     /// Per window, so three windows are three projects instead of the last\n    /// one to change overwriting the others.
     windows: Mutex<HashMap<String, WinState>>,
     scrollback: Mutex<HashMap<String, SessionBuf>>,
+    /// When each terminal was last asked to redraw on an `attach` (see
+    /// `REDRAW_EVERY`).
+    redrawn: Mutex<HashMap<String, std::time::Instant>>,
     server: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     /// Attached companions, keyed by connection id.
     clients: Mutex<HashMap<u64, ClientInfo>>,
@@ -239,6 +302,7 @@ impl Default for BridgeHub {
             ui_watchers: Mutex::new(HashMap::new()),
             windows: Mutex::new(HashMap::new()),
             scrollback: Mutex::new(HashMap::new()),
+            redrawn: Mutex::new(HashMap::new()),
             server: Mutex::new(None),
             clients: Mutex::new(HashMap::new()),
             next_client_id: AtomicU64::new(1),
@@ -328,6 +392,7 @@ pub fn push_output(hub: &Hub, id: &str, data: &[u8]) {
 /// Called when a session closes — drop its replay buffer.
 pub fn drop_session(hub: &Hub, id: &str) {
     hub.scrollback.lock().unwrap().remove(id);
+    hub.redrawn.lock().unwrap().remove(id);
 }
 
 fn socket_path() -> Result<std::path::PathBuf, String> {
@@ -341,16 +406,30 @@ fn sessions_event(sessions: &[SessionInfo], with_ui: bool) -> String {
 }
 
 impl BridgeHub {
+    /// May terminal `id` be asked to redraw now? Records the time when it may.
+    fn redraw_due(&self, id: &str, now: std::time::Instant) -> bool {
+        let mut last = self.redrawn.lock().unwrap();
+        match last.get(id) {
+            Some(t) if now.saturating_duration_since(*t) < REDRAW_EVERY => false,
+            _ => {
+                last.insert(id.to_string(), now);
+                true
+            }
+        }
+    }
+
     /// Every window's sessions, each stamped with its window label.
     fn all_sessions(&self) -> Vec<SessionInfo> {
         let wins = self.windows.lock().unwrap();
         let mut labels: Vec<&String> = wins.keys().collect();
         labels.sort_by_key(|l| win_order(l));
+        let now = now_ms();
         labels
             .into_iter()
             .flat_map(|l| {
                 wins[l].sessions.iter().cloned().map(move |mut s| {
                     s.ws = Some(l.clone());
+                    s.wf = s.wf.as_ref().map(|w| wf_on_wire(w, now));
                     s
                 })
             })
@@ -373,9 +452,14 @@ impl BridgeHub {
             .map(|l| {
                 let root = &wins[l].root;
                 let name = root.split(['/', '\\']).filter(|p| !p.is_empty()).last().unwrap_or("").to_string();
-                json!({ "ws": l, "root": root, "name": name, "open": true,
+                let mut w = json!({ "ws": l, "root": root, "name": name, "open": true,
                         "sessions": wins[l].sessions.len(),
-                        "blocked": wins[l].sessions.iter().filter(|s| s.status == "blocked").count() })
+                        "blocked": wins[l].sessions.iter().filter(|s| s.status == "blocked").count() });
+                // The branch checked out there (read from HEAD, no git run), when it is a repository.
+                if let Some(b) = (!root.is_empty()).then(|| crate::git::head_branch(std::path::Path::new(root))).flatten() {
+                    w["branch"] = json!(b);
+                }
+                w
             })
             .collect();
         json!({ "ev": "workspaces", "workspaces": list }).to_string()
@@ -391,18 +475,28 @@ impl BridgeHub {
         }
     }
 
-    /// A `ui_send` with a `cid` for a chat no window has (closed, or Playdown
-    /// restarted since): answered here with `ui_ack` "gone", as no window
-    /// would take the request up.
+    /// A `ui_send` with a `cid`, or a `ui_allow` / `ui_deny` with a `req`, for
+    /// a chat no window has (closed, or Playdown restarted since): answered
+    /// here with `ui_ack` / `ui_answer` "gone", as no window would take the
+    /// request up.
     fn ui_gone(&self, req: &serde_json::Value) -> Option<String> {
-        if req["op"] != "ui_send" {
-            return None;
-        }
-        let cid = req["cid"].as_str().filter(|c| cid_ok(c))?;
         let id = req["id"].as_str()?;
+        let answer = match req["op"].as_str() {
+            Some("ui_send") => {
+                let cid = req["cid"].as_str().filter(|c| cid_ok(c))?;
+                ui_ack_event(id, cid, false, Some("gone"))
+            }
+            // An Allow / Deny for a chat that is gone: `ui_answer` "gone".
+            Some("ui_allow" | "ui_deny") => ui_answer_event(id, req["req"].as_str().filter(|r| r.len() <= 128)?, false, Some("gone")),
+            _ => return None,
+        };
+        (!self.is_chat(id)).then_some(answer)
+    }
+
+    /// Is `id` a chat-UI session some window holds?
+    fn is_chat(&self, id: &str) -> bool {
         let wins = self.windows.lock().unwrap();
-        let known = wins.values().any(|w| w.sessions.iter().any(|s| s.id == id && s.kind.as_deref() == Some("claude-ui")));
-        (!known).then(|| ui_ack_event(id, cid, false, Some("gone")))
+        wins.values().any(|w| w.sessions.iter().any(|s| s.id == id && s.kind.as_deref() == Some("claude-ui")))
     }
 
     /// A window closed: its sessions and project are gone from the lists.
@@ -630,10 +724,45 @@ pub fn bridge_ui_ack(hub: State<Hub>, id: String, cid: String, ok: bool, why: Op
 }
 
 /// The answer to a phone's `ui_history`: past Claude sessions of the open
-/// folder (computed by the frontend), to companions that asked for chat UIs.
+/// folder, or of the folder it named (computed by the frontend), to
+/// companions that asked for chat UIs. `ws` (the window whose folder it is)
+/// and `q` (the phone's request id) are echoed so a phone can tell its answer
+/// from another phone's; `more` / `next` page on; `error` says why the list
+/// is empty when it could not be read.
+#[allow(clippy::too_many_arguments)] // one per optional field of the event
 #[tauri::command]
-pub fn bridge_ui_history(hub: State<Hub>, cwd: String, sessions: serde_json::Value) {
-    let line = json!({ "ev": "ui_history", "cwd": cwd, "sessions": sessions }).to_string();
+pub fn bridge_ui_history(
+    hub: State<Hub>,
+    cwd: String,
+    sessions: serde_json::Value,
+    ws: Option<String>,
+    q: Option<serde_json::Value>,
+    find: Option<String>,
+    more: Option<bool>,
+    next: Option<serde_json::Value>,
+    error: Option<String>,
+) {
+    let line = ui_history_event(
+        &cwd,
+        &sessions,
+        &[
+            ("ws", ws.map(|w| json!(w))),
+            ("q", q),
+            ("find", find.map(|f| json!(f))),
+            ("more", more.map(|m| json!(m))),
+            ("next", next),
+            ("error", error.map(|e| json!(e))),
+        ],
+    );
+    let _ = hub.event_tx.send((true, line));
+}
+
+/// What became of a phone's Allow / Deny (`ui_allow` / `ui_deny`). To every
+/// companion with chat UIs: the phone that answered from its list of
+/// sessions is not watching the chat.
+#[tauri::command]
+pub fn bridge_ui_answer(hub: State<Hub>, id: String, req: String, ok: bool, why: Option<String>) {
+    let line = ui_answer_event(&id, &req, ok, why.as_deref());
     let _ = hub.event_tx.send((true, line));
 }
 
@@ -759,24 +888,89 @@ fn rpc_read_only(connection_view_only: bool, req: &serde_json::Value) -> bool {
 /// guard), the cover is lifted.
 struct Held {
     app: tauri::AppHandle,
-    id: Option<String>,
+    id: HeldId,
+}
+
+/// Which terminal a companion holds, apart from telling the window (so it is
+/// testable). Each step returns the terminal it lets go of, if any.
+#[derive(Default)]
+struct HeldId(Option<String>);
+
+impl HeldId {
+    /// A device sized `id`: it holds that one now (and lets go of another).
+    fn sized(&mut self, id: &str) -> Option<String> {
+        if self.0.as_deref() == Some(id) {
+            return None;
+        }
+        self.0.replace(id.to_string())
+    }
+
+    fn release(&mut self) -> Option<String> {
+        self.0.take()
+    }
+
+    /// A device stopped viewing `id` (`detach`): let go only of that one;
+    /// a detach of another terminal leaves the one held alone.
+    fn release_if(&mut self, id: &str) -> Option<String> {
+        if self.0.as_deref() == Some(id) {
+            self.0.take()
+        } else {
+            None
+        }
+    }
 }
 
 impl Held {
     fn sized(&mut self, id: &str) {
-        if self.id.as_deref() != Some(id) {
-            self.release();
-            self.id = Some(id.to_string());
+        if let Some(old) = self.id.sized(id) {
+            let _ = self.app.emit("bridge://remote-release", old);
         }
         let _ = self.app.emit("bridge://remote-size", id);
     }
 
     fn release(&mut self) {
-        if let Some(old) = self.id.take() {
+        if let Some(old) = self.id.release() {
+            let _ = self.app.emit("bridge://remote-release", old);
+        }
+    }
+
+    fn detached(&mut self, id: &str) {
+        if let Some(old) = self.id.release_if(id) {
             let _ = self.app.emit("bridge://remote-release", old);
         }
     }
 }
+
+/// Playdown's greeting. `caps` lists the additions to protocol v1 a
+/// companion may use (an older Playdown sends none and answers `detach` with
+/// `unknown op`): `detach` (S-D8) and `redraw` on `attach` (S-D9).
+fn hello_event() -> serde_json::Value {
+    json!({
+        "ev": "hello", "v": PROTOCOL_VERSION,
+        "app": "playdown", "version": env!("CARGO_PKG_VERSION"),
+        "caps": ["detach", "redraw"],
+    })
+}
+
+/// DEC private modes that switch to the alternate screen (a full-screen
+/// program: vim, htop, less …).
+fn alt_screen(modes: &std::collections::BTreeMap<u16, bool>) -> bool {
+    [1049u16, 1047, 47].iter().any(|m| modes.get(m) == Some(&true))
+}
+
+/// Does an `attach` ask the program to draw its screen again? By default
+/// only on the alternate screen: the replay cannot rebuild a full-screen
+/// program (its first full paint scrolled out of the ring long ago, and the
+/// mode restore at the end switches to a cleared alternate screen), while on
+/// the normal screen the replay is the picture and a redraw could only
+/// repeat a shell prompt. `redraw: true` / `false` overrides that.
+fn attach_redraws(req: &serde_json::Value, alt: bool) -> bool {
+    req["redraw"].as_bool().unwrap_or(alt)
+}
+
+/// At most one redraw per terminal a second, from every companion together:
+/// devices reconnecting in a loop must not keep a program repainting.
+const REDRAW_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl Drop for Held {
     fn drop(&mut self) {
@@ -861,6 +1055,16 @@ fn ui_op_ok(op: &str, req: &serde_json::Value, len: usize) -> bool {
     UI_OPS.contains(&op) && (op == "ui_open" || op == "ui_history" || has_id) && page_ok && len <= cap
 }
 
+/// Is this `ui_history` refused? Only one that names a folder (`cwd`) from a
+/// look-only caller, outside the folders open in Playdown: listing the past
+/// sessions of a folder is reading it.
+fn history_refused(req: &serde_json::Value, read_only: bool, roots: &[String]) -> bool {
+    match req.get("cwd").filter(|c| !c.is_null()) {
+        None => false,
+        Some(c) => read_only && !c.as_str().is_some_and(|c| crate::rpc::in_open_folder(c, roots)),
+    }
+}
+
 /// Largest `rpc` request line accepted (a saved file travels inside one).
 const MAX_RPC: usize = 16 * 1024 * 1024;
 
@@ -889,14 +1093,14 @@ async fn serve_client(
     // at once per companion, so a flood from one device cannot starve the rest.
     let (rpc_tx, mut rpc_rx) = tokio::sync::mpsc::channel::<String>(64);
     let rpc_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
-    // Folder watchers, one per device (`cid`); dropped with the device or this connection.
-    let mut fs_watchers: HashMap<u64, notify::RecommendedWatcher> = HashMap::new();
+    // Folder watchers per device (`cid`, rpc::Watches); dropped with the device or this connection.
+    let mut fs_watchers: crate::rpc::Watches<notify::RecommendedWatcher> = Default::default();
     let mut watching = UiAttach { hub: hub.clone(), app: app.clone(), ids: Default::default() };
     let mut kick_rx = hub.kick_tx.subscribe();
     let b64 = base64::engine::general_purpose::STANDARD;
     let mut held = Held {
         app: app.clone(),
-        id: None,
+        id: HeldId::default(),
     };
 
     // Register the connection so Settings can list it (and drop it).
@@ -914,10 +1118,7 @@ async fn serve_client(
     );
 
     // Greet + initial snapshot.
-    let hello = json!({
-        "ev": "hello", "v": PROTOCOL_VERSION,
-        "app": "playdown", "version": env!("CARGO_PKG_VERSION"),
-    });
+    let hello = hello_event();
     write.write_all(format!("{hello}\n").as_bytes()).await?;
     let snapshot = sessions_event(&hub.all_sessions(), false);
     write.write_all(format!("{snapshot}\n").as_bytes()).await?;
@@ -968,29 +1169,58 @@ async fn serve_client(
                     // (the caller's request id) and `cid` (which device) back.
                     "rpc" if caps_rpc && line.len() <= MAX_RPC && matches!(req["cmd"].as_str(), Some("fs_watch" | "fs_unwatch")) => {
                         let (rid, cid) = (req["rid"].clone(), req["cid"].clone());
+                        // Without `keep` a device has one folder (a new one replaces
+                        // it; `fs_unwatch` stops it). With `keep: true` it may watch
+                        // several (rpc::Watches), and `fs_unwatch` with a `path`
+                        // stops only that one. Both answer with the device's folders.
+                        let keep = req["args"]["keep"].as_bool().unwrap_or(false);
                         let res = match (req["cid"].as_u64(), req["cmd"].as_str()) {
                             (Some(c), Some("fs_unwatch")) => {
-                                fs_watchers.remove(&c);
-                                Ok(serde_json::Value::Null)
+                                let key = req["args"]["path"].as_str().map(crate::rpc::watch_key);
+                                fs_watchers.remove(c, key.as_deref());
+                                Ok(json!({ "watching": fs_watchers.paths(c) }))
                             }
-                            (Some(c), _) if fs_watchers.len() < 16 || fs_watchers.contains_key(&c) => {
-                                // A view-only device watches only a folder it may look at.
-                                let may = if rpc_read_only(rpc_view_only, &req) {
-                                    crate::rpc::look_only_may("fs_watch", &req["args"], &hub.open_roots())
-                                } else {
-                                    Ok(())
-                                };
-                                match (may, req["args"]["path"].as_str()) {
-                                    (Err(e), _) => Err(e),
-                                    (Ok(()), Some(p)) => crate::rpc::start_watch(c, p, rpc_tx.clone()).map(|w| {
-                                        fs_watchers.insert(c, w); // replaces this device's earlier folder
-                                        serde_json::Value::Null
-                                    }),
-                                    (Ok(()), None) => Err("missing argument: path".into()),
+                            (Some(c), _) => match req["args"]["path"].as_str() {
+                                None => Err("missing argument: path".to_string()),
+                                Some(p) if !std::path::Path::new(p).is_absolute() => Err("the folder must be a full path".to_string()),
+                                Some(p) => {
+                                    let key = crate::rpc::watch_key(p);
+                                    // A view-only device watches only a folder it may look at.
+                                    let may = if rpc_read_only(rpc_view_only, &req) {
+                                        crate::rpc::look_only_may("fs_watch", &req["args"], &hub.open_roots())
+                                    } else {
+                                        Ok(())
+                                    };
+                                    may.and_then(|()| fs_watchers.check(c, &key, keep))
+                                        .and_then(|()| crate::rpc::start_watch(c, p, rpc_tx.clone()))
+                                        .map(|w| {
+                                            fs_watchers.insert(c, key, keep, w);
+                                            json!({ "watching": fs_watchers.paths(c) })
+                                        })
                                 }
-                            }
+                            },
                             (None, _) => Err("no device".into()),
-                            _ => Err("too many watched folders".into()),
+                        };
+                        let ev = crate::rpc::reply(&rid, &cid, res);
+                        write.write_all(format!("{ev}\n").as_bytes()).await?;
+                    }
+                    // Log in to an agent (Claude Code, Codex) on this computer: a new
+                    // terminal in window `ws` (the main window when absent) runs the
+                    // provider's own login command (limits::login_command, a fixed
+                    // table). A write. The next `sessions` event shows the terminal.
+                    "rpc" if caps_rpc && line.len() <= MAX_RPC && req["cmd"].as_str() == Some("agent_login") => {
+                        let (rid, cid) = (req["rid"].clone(), req["cid"].clone());
+                        let res = if rpc_read_only(rpc_view_only, &req) {
+                            Err("this device is view-only".to_string())
+                        } else {
+                            match req["args"]["provider"].as_str() {
+                                None => Err("missing argument: provider".to_string()),
+                                Some(p) => crate::limits::login_command(p).map(|cmd| {
+                                    let ws = req["args"]["ws"].as_str().filter(|w| !w.is_empty() && w.len() <= 32).unwrap_or("main");
+                                    let _ = app.emit("bridge://open", json!({ "agent": false, "ws": ws, "login": cmd }));
+                                    json!({ "cmd": cmd, "ws": ws })
+                                }),
+                            }
                         };
                         let ev = crate::rpc::reply(&rid, &cid, res);
                         write.write_all(format!("{ev}\n").as_bytes()).await?;
@@ -1017,10 +1247,10 @@ async fn serve_client(
                         let ev = crate::rpc::reply(&rid, &cid, res);
                         write.write_all(format!("{ev}\n").as_bytes()).await?;
                     }
-                    // A device left: its folder watcher goes with it.
+                    // A device left: its folder watchers go with it.
                     "client_gone" => {
                         if let Some(c) = req["cid"].as_u64() {
-                            fs_watchers.remove(&c);
+                            fs_watchers.remove(c, None);
                         }
                     }
                     "rpc" if caps_rpc && line.len() <= MAX_RPC => {
@@ -1051,19 +1281,39 @@ async fn serve_client(
                             // terminal ends up with the app's CURRENT modes
                             // (mouse tracking, alt screen, …) even when the
                             // DECSETs scrolled out of the ring long ago.
-                            let data = {
+                            let (data, alt) = {
                                 let sb = hub.scrollback.lock().unwrap();
                                 match sb.get(id) {
                                     Some(buf) => {
                                         let mut d = buf.data.clone();
                                         d.extend_from_slice(&mode_restore(&buf.modes));
-                                        d
+                                        (d, alt_screen(&buf.modes))
                                     }
-                                    None => Vec::new(),
+                                    None => (Vec::new(), false),
                                 }
                             };
-                            let ev = json!({ "ev": "scrollback", "id": id, "data": b64.encode(&data) });
+                            // A full-screen program draws its screen again
+                            // (S-D9): after the replay, so what it draws
+                            // arrives as `output` on top of it. A redraw
+                            // changes nothing, so view-only devices get it too.
+                            let redraw = attach_redraws(&req, alt)
+                                && hub.redraw_due(id, std::time::Instant::now())
+                                && term.redraw(id).unwrap_or(false);
+                            let mut ev = json!({ "ev": "scrollback", "id": id, "data": b64.encode(&data) });
+                            if redraw {
+                                ev["redraw"] = json!(true);
+                            }
                             write.write_all(format!("{ev}\n").as_bytes()).await?;
+                        }
+                    }
+                    // A device stopped viewing that terminal (S-D8): when it
+                    // is the one this companion's devices hold, the window's
+                    // "in use on another device" cover is lifted. Output is
+                    // not per attach here (the companion filters it), so
+                    // nothing else changes. No reply.
+                    "detach" => {
+                        if let Some(id) = req["id"].as_str() {
+                            held.detached(id);
                         }
                     }
                     "input" => {
@@ -1104,6 +1354,33 @@ async fn serve_client(
                                 let _ = app.emit("bridge://rename", json!({ "id": id, "name": name }));
                             }
                         }
+                    }
+                    // Stop what runs in a session, like Ctrl+C at the computer
+                    // even when the program reads keys raw: SIGINT to the
+                    // terminal's foreground process group. For a chat-UI
+                    // session it is `ui_interrupt`.
+                    "interrupt" => {
+                        let Some(id) = req["id"].as_str().filter(|i| !i.is_empty() && i.len() <= 64) else { continue };
+                        if rpc_read_only(rpc_view_only, &req) {
+                            write.write_all(b"{\"ev\":\"error\",\"msg\":\"this device is view-only\"}\n").await?;
+                        } else if hub.is_chat(id) {
+                            if caps_ui {
+                                let _ = app.emit("bridge://ui", json!({ "op": "ui_interrupt", "id": id }));
+                            }
+                        } else if term.interrupt(id).is_err() {
+                            write.write_all(b"{\"ev\":\"error\",\"msg\":\"interrupt failed\"}\n").await?;
+                        }
+                    }
+                    // A `ui_history` that names a folder (`cwd`) from a device
+                    // that may only look: only a folder open in Playdown, as
+                    // for its `rpc` reads. Answered here, to this companion.
+                    "ui_history" if caps_ui && history_refused(&req, rpc_read_only(rpc_view_only, &req), &hub.open_roots()) => {
+                        let ev = ui_history_event(
+                            req["cwd"].as_str().unwrap_or(""),
+                            &json!([]),
+                            &[("ws", Some(req["ws"].clone())), ("q", Some(req["q"].clone())), ("error", Some(json!(crate::rpc::OUTSIDE)))],
+                        );
+                        write.write_all(format!("{ev}\n").as_bytes()).await?;
                     }
                     // Chat-UI sessions (capability `claude-ui`): watch one, and
                     // act on it. The frontend owns the session; see BRIDGE_PROTOCOL.md.
@@ -1252,7 +1529,113 @@ mod tests {
             status: "idle".into(),
             kind: kind.map(String::from),
             ws: None,
+            pv: None,
+            wf: None,
+            since: None,
+            agent: None,
         }
+    }
+
+    #[test]
+    fn session_rows_carry_the_extras_only_when_there_are_some() {
+        // As the frontend sends them (nulls for what a row does not have).
+        let from_ui: SessionInfo = serde_json::from_value(json!({
+            "id": "u1", "label": "Claude", "title": null, "custom": null, "status": "blocked", "kind": "claude-ui",
+            "pv": { "r": "p1", "n": "Bash", "v": "Run", "d": "pnpm test", "cmd": "pnpm test" },
+            "wf": { "nm": "Release", "cur": 2, "of": 7, "t0": 1_000 },
+            "since": 1_700_000_000_000u64, "agent": null,
+        }))
+        .unwrap();
+        let term: SessionInfo = serde_json::from_value(json!({
+            "id": "t1", "label": "zsh", "title": null, "custom": null, "status": "idle", "kind": null,
+            "pv": null, "wf": null, "since": 5, "agent": true,
+        }))
+        .unwrap();
+        let old: SessionInfo = serde_json::from_value(json!({ "id": "t2", "label": "zsh", "status": "idle" })).unwrap();
+        let hub = BridgeHub::default();
+        hub.windows.lock().unwrap().insert("main".into(), WinState { root: String::new(), sessions: vec![from_ui, term, old] });
+        let v = parse(&sessions_event(&hub.all_sessions(), true));
+        let rows = v["sessions"].as_array().unwrap();
+        assert_eq!(rows[0]["pv"]["r"], "p1");
+        assert_eq!(rows[0]["since"], 1_700_000_000_000u64);
+        assert!(rows[0]["wf"].get("t0").is_none(), "the start time becomes a running time");
+        assert_eq!(rows[0]["wf"]["of"], 7);
+        assert_eq!(rows[0]["wf"]["el"].as_u64().unwrap() % 5000, 0);
+        assert!(rows[0].get("agent").is_none());
+        assert_eq!(rows[1]["agent"], true);
+        assert!(rows[1].get("pv").is_none() && rows[1].get("wf").is_none());
+        assert_eq!(
+            rows[2].as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["id", "label", "status", "ws"],
+            "a row without extras looks as it always did"
+        );
+    }
+
+    #[test]
+    fn a_workflow_running_time_is_counted_when_the_list_goes_out() {
+        let wf = json!({ "nm": "Release", "cur": 1, "of": 3, "t0": 10_000 });
+        assert_eq!(wf_on_wire(&wf, 10_000 + 64_999), json!({ "nm": "Release", "cur": 1, "of": 3, "el": 60_000 }));
+        assert_eq!(wf_on_wire(&wf, 5_000)["el"], 0, "a start in the future (clock moved) is not negative");
+        assert_eq!(wf_on_wire(&json!({ "nm": "x", "cur": 0, "of": 0 }), 1)["el"], json!(null), "no start time, no running time");
+    }
+
+    #[test]
+    fn a_workspace_says_its_branch_when_it_is_a_repository() {
+        let base = std::env::temp_dir().join(format!("pd-wsbranch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("repo/.git")).unwrap();
+        std::fs::write(base.join("repo/.git/HEAD"), "ref: refs/heads/feat/projects\n").unwrap();
+        let hub = BridgeHub::default();
+        hub.windows.lock().unwrap().insert("main".into(), WinState { root: base.join("repo").to_string_lossy().into(), sessions: vec![] });
+        hub.windows.lock().unwrap().insert("win-1".into(), WinState { root: String::new(), sessions: vec![] });
+        let v = parse(&hub.workspaces_event());
+        assert_eq!(v["workspaces"][0]["branch"], "feat/projects");
+        assert!(v["workspaces"][1].get("branch").is_none(), "no folder, no branch");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_allow_for_a_chat_that_is_gone_is_answered_by_the_hub() {
+        let hub = BridgeHub::default();
+        hub.windows.lock().unwrap().insert("main".into(), WinState { root: "/p".into(), sessions: vec![sess("u1", Some("claude-ui"))] });
+        let allow = |id: &str, req: serde_json::Value| json!({ "op": "ui_allow", "id": id, "req": req });
+        assert!(hub.ui_gone(&allow("u1", json!("p1"))).is_none(), "a chat that exists: the frontend answers");
+        assert_eq!(parse(&hub.ui_gone(&allow("u9", json!("p1"))).unwrap()), json!({ "ev": "ui_answer", "id": "u9", "req": "p1", "ok": false, "why": "gone" }));
+        let deny = json!({ "op": "ui_deny", "id": "u9", "req": "p2", "message": "no" });
+        assert_eq!(parse(&hub.ui_gone(&deny).unwrap())["req"], "p2");
+        assert!(hub.ui_gone(&allow("u9", json!(null))).is_none(), "no request named: nothing to answer");
+        assert!(hub.ui_gone(&json!({ "op": "ui_interrupt", "id": "u9" })).is_none());
+        assert!(hub.is_chat("u1") && !hub.is_chat("u9"));
+        assert_eq!(parse(&ui_answer_event("u1", "p1", true, None)), json!({ "ev": "ui_answer", "id": "u1", "req": "p1", "ok": true }));
+    }
+
+    #[test]
+    fn the_history_event_echoes_what_it_has_and_leaves_out_nulls() {
+        let plain = parse(&ui_history_event("/p", &json!([]), &[("ws", None), ("q", Some(json!(null)))]));
+        assert_eq!(plain, json!({ "ev": "ui_history", "cwd": "/p", "sessions": [] }), "as an older companion knew it");
+        let v = parse(&ui_history_event(
+            "/p",
+            &json!([{ "id": "s" }]),
+            &[("ws", Some(json!("win-1"))), ("q", Some(json!(7))), ("more", Some(json!(true))), ("next", Some(json!({ "m": 5, "id": "s" })))],
+        ));
+        assert_eq!((v["ws"].as_str(), v["q"].as_u64(), v["more"].as_bool()), (Some("win-1"), Some(7), Some(true)));
+        assert_eq!(v["next"]["m"], 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_look_only_device_lists_the_history_of_open_folders_only() {
+        let open = std::env::temp_dir().join(format!("pd-histro-{}", std::process::id()));
+        std::fs::create_dir_all(&open).unwrap();
+        let roots = [open.to_string_lossy().into_owned()];
+        let ask = |cwd: serde_json::Value| json!({ "op": "ui_history", "cwd": cwd, "q": 1 });
+        assert!(!history_refused(&json!({ "op": "ui_history", "ws": "main" }), true, &roots), "no folder named: the window's own");
+        assert!(!history_refused(&ask(json!(roots[0])), true, &roots));
+        assert!(history_refused(&ask(json!("/etc")), true, &roots));
+        assert!(history_refused(&ask(json!(5)), true, &roots));
+        assert!(!history_refused(&ask(json!("/etc")), false, &roots), "a device that may write may name any folder");
+        assert!(!history_refused(&ask(json!(null)), true, &roots));
+        let _ = std::fs::remove_dir_all(&open);
     }
 
     #[test]
@@ -1571,5 +1954,67 @@ mod tests {
         assert!(!old.exists());
         assert!(fresh.exists());
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_detach_lets_go_only_of_the_terminal_it_names() {
+        let mut h = HeldId::default();
+        assert_eq!(h.release_if("t1"), None, "nothing held: nothing to lift");
+        assert_eq!(h.sized("t1"), None);
+        assert_eq!(h.sized("t1"), None, "sizing it again changes nothing");
+        assert_eq!(h.release_if("t2"), None, "a detach of another terminal");
+        assert_eq!(h.0.as_deref(), Some("t1"), "still held");
+        assert_eq!(h.release_if("t1").as_deref(), Some("t1"), "the cover over t1 is lifted");
+        assert_eq!(h.release_if("t1"), None, "a second detach does nothing");
+        assert_eq!(h.0, None);
+        // Moving to another terminal lets go of the first, as before.
+        assert_eq!(h.sized("t1"), None);
+        assert_eq!(h.sized("t2").as_deref(), Some("t1"));
+        assert_eq!(h.release().as_deref(), Some("t2"));
+    }
+
+    #[test]
+    fn an_attach_redraws_a_full_screen_program_by_default() {
+        let mut m = std::collections::BTreeMap::new();
+        assert!(!alt_screen(&m));
+        scan_modes(b"\x1b[?1000h\x1b[?2004h", &mut m);
+        assert!(!alt_screen(&m), "mouse and bracketed paste are not the alternate screen");
+        scan_modes(b"\x1b[?1049h", &mut m);
+        assert!(alt_screen(&m));
+        scan_modes(b"\x1b[?1049l", &mut m);
+        assert!(!alt_screen(&m), "the program left it");
+        scan_modes(b"\x1b[?47h", &mut m);
+        assert!(alt_screen(&m), "the older switch counts too");
+
+        let plain = json!({ "op": "attach", "id": "t1" });
+        assert!(attach_redraws(&plain, true));
+        assert!(!attach_redraws(&plain, false), "a shell prompt is not drawn again");
+        assert!(!attach_redraws(&json!({ "op": "attach", "id": "t1", "redraw": false }), true));
+        assert!(attach_redraws(&json!({ "op": "attach", "id": "t1", "redraw": true }), false));
+        assert!(attach_redraws(&json!({ "op": "attach", "id": "t1", "redraw": "yes" }), true), "not a bool: the default");
+    }
+
+    #[test]
+    fn redraws_are_at_most_one_a_second_per_terminal() {
+        let hub = BridgeHub::default();
+        let t0 = std::time::Instant::now();
+        assert!(hub.redraw_due("t1", t0));
+        assert!(!hub.redraw_due("t1", t0 + std::time::Duration::from_millis(400)), "a reconnect loop");
+        assert!(hub.redraw_due("t2", t0), "another terminal is counted apart");
+        assert!(hub.redraw_due("t1", t0 + REDRAW_EVERY));
+        let hub: Hub = Arc::new(hub);
+        drop_session(&hub, "t1");
+        assert!(hub.redraw_due("t1", t0 + REDRAW_EVERY), "a closed terminal is forgotten");
+    }
+
+    #[test]
+    fn the_greeting_says_which_additions_this_playdown_has() {
+        let v = hello_event();
+        assert_eq!(v["ev"], "hello");
+        assert_eq!(v["v"], PROTOCOL_VERSION);
+        assert_eq!(v["caps"], json!(["detach", "redraw"]));
+        // A companion recognises Playdown's greeting by this text (playdown-remote
+        // `is_playdown_greeting`): keys are written in order, so `caps` keeps it.
+        assert!(v.to_string().contains("\"ev\":\"hello\""));
     }
 }
