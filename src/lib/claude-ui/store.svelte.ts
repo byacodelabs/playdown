@@ -77,8 +77,9 @@ class ClaudeUiStore {
   }
 
   /** A new session that starts from a message of `from`: it keeps the conversation
-   *  before that message, and the message itself is put back in the composer. */
-  async forkFrom(from: ClaudeUiSession, turnKey: string): Promise<string | null> {
+   *  before that message, and the message itself is put back in the composer (not
+   *  for a fork from a phone: it goes in the composer there). */
+  async forkFrom(from: ClaudeUiSession, turnKey: string, draft = true): Promise<string | null> {
     const point = from.chat.forkPoint(turnKey);
     const turn = from.chat.turns.find((t) => t.key === turnKey);
     const sid = from.sessionId;
@@ -92,7 +93,7 @@ class ClaudeUiStore {
       return null;
     }
     const title = `Fork: ${terminal.displayName(terminal.sessions.find((s) => s.id === from.id)!)}`.slice(0, 60);
-    return this.open({ title, fork: { id: sid ?? "", at: point.at, text: turn.user.text } });
+    return this.open({ title, fork: { id: sid ?? "", at: point.at, text: draft ? turn.user.text : "" } });
   }
 
   /** A past session in a plain terminal (`claude --resume <id>`). */
