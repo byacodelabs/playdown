@@ -545,7 +545,10 @@ export async function handleUi(m: Req) {
     if (fork != null) {
       // From a message of an open chat. Never a plain new chat instead.
       const from = isStr(fork.id, 64) ? claudeUi.get(fork.id) : undefined;
-      if (from && isStr(fork.k, 40)) await claudeUi.forkFrom(from, fork.k, false);
+      const why = from && isStr(fork.k, 40) ? await claudeUi.forkFrom(from, fork.k, true) : "gone";
+      // The device waits for a new session: say that none comes.
+      const cid = cidOf(m.cid);
+      if (why && cid && isStr(fork.id, 64)) void invoke("bridge_ui_ack", { id: fork.id, cid, ok: false, why }).catch(() => {});
       return;
     }
     await settings.setTerminalOpen(true);

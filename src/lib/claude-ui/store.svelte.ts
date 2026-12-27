@@ -9,6 +9,7 @@ import { ui } from "../stores/ui.svelte";
 import { invoke } from "@tauri-apps/api/core";
 import type { ClaudeUiSession, SessionHooks } from "./session.svelte";
 import { forgetPhone } from "./remote-boot";
+import { forkPlan, type NoFork } from "./fork";
 
 /** Claude Code running in a terminal (src-tauri/src/term_claude.rs). */
 export interface TermClaude {
@@ -51,8 +52,8 @@ class ClaudeUiStore {
   }
 
   /** A new chat-UI session (the process starts with the first message), or a
-   *  past one (`resume`), shown in the terminal list. */
-  async open(opts: { resume?: string; title?: string; fork?: { id: string; at?: string; text: string } } = {}): Promise<string | null> {
+   *  past one (`resume`), shown in the terminal list. In `cwd`, else the open folder. */
+  async open(opts: { resume?: string; title?: string; cwd?: string; fork?: { id: string; at?: string; text: string } } = {}): Promise<string | null> {
     if (opts.resume) {
       const open = terminal.sessions.find(
         (s) => s.kind === "claude-ui" && this.sessions.get(s.id)?.sessionId === opts.resume,
@@ -62,7 +63,7 @@ class ClaudeUiStore {
         return open.id;
       }
     }
-    const cwd = await this.folder();
+    const cwd = opts.cwd ?? (await this.folder());
     if (!cwd) return null;
     if (!settings.terminalOpen) void settings.setTerminalOpen(true);
     // The chat UI's code is fetched on first use, not at startup.
@@ -77,23 +78,21 @@ class ClaudeUiStore {
   }
 
   /** A new session that starts from a message of `from`: it keeps the conversation
-   *  before that message, and the message itself is put back in the composer (not
-   *  for a fork from a phone: it goes in the composer there). */
-  async forkFrom(from: ClaudeUiSession, turnKey: string, draft = true): Promise<string | null> {
-    const point = from.chat.forkPoint(turnKey);
-    const turn = from.chat.turns.find((t) => t.key === turnKey);
-    const sid = from.sessionId;
-    if (!turn?.user) return null;
-    if (!point) {
-      ui.flash("What came before this message is not loaded, so a fork would lose it. Fork from a later message.");
-      return null;
+   *  before that message, and the message itself is put back in the composer. Runs
+   *  where `from` runs: Claude Code keeps a conversation under its folder, and the
+   *  window may show another one by now. `phone`: asked for by a device, which has
+   *  the message in its own composer and says itself why there is no fork. */
+  async forkFrom(from: ClaudeUiSession, turnKey: string, phone = false): Promise<NoFork | null> {
+    const plan = forkPlan(from.chat.turns, from.chat.truncated, from.sessionId, turnKey);
+    if ("why" in plan) {
+      if (!phone && plan.why === "unloaded") ui.flash("What came before this message is not loaded, so a fork would lose it. Fork from a later message.");
+      if (!phone && plan.why === "empty") ui.flash("Send a message first: this session has nothing to fork yet.");
+      return plan.why;
     }
-    if (point.at && !sid) {
-      ui.flash("Send a message first: this session has nothing to fork yet.");
-      return null;
-    }
-    const title = `Fork: ${terminal.displayName(terminal.sessions.find((s) => s.id === from.id)!)}`.slice(0, 60);
-    return this.open({ title, fork: { id: sid ?? "", at: point.at, text: draft ? turn.user.text : "" } });
+    const row = terminal.sessions.find((s) => s.id === from.id);
+    const title = `Fork: ${row ? terminal.displayName(row) : "Claude"}`.slice(0, 60);
+    await this.open({ title, cwd: from.cwd, fork: { id: from.sessionId ?? "", at: plan.at, text: phone ? "" : plan.text } });
+    return null;
   }
 
   /** A past session in a plain terminal (`claude --resume <id>`). */
