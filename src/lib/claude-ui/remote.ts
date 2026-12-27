@@ -258,6 +258,8 @@ function simpleMeta(s: ClaudeUiSession): Json {
     err: s.error,
     // A phone keeps its copy of the chat under this (the row id changes when Playdown restarts).
     ...(s.sessionId ? { sid: s.sessionId } : {}),
+    // `ui_open` takes `fork` (an older Playdown would open an empty chat).
+    fork: true,
     // Session meters: when the chat was opened, the model's context window
     // (for "context used %" with `tok`), and the run's token totals (usage.ts).
     t0: s.openedAt,
@@ -539,6 +541,16 @@ export async function handleUi(m: Req) {
     return;
   }
   if (m.op === "ui_open") {
+    const fork = m.fork as { id?: unknown; k?: unknown } | undefined;
+    if (fork != null) {
+      // From a message of an open chat. Never a plain new chat instead.
+      const from = isStr(fork.id, 64) ? claudeUi.get(fork.id) : undefined;
+      const why = from && isStr(fork.k, 40) ? await claudeUi.forkFrom(from, fork.k, true) : "gone";
+      // The device waits for a new session: say that none comes.
+      const cid = cidOf(m.cid);
+      if (why && cid && isStr(fork.id, 64)) void invoke("bridge_ui_ack", { id: fork.id, cid, ok: false, why }).catch(() => {});
+      return;
+    }
     await settings.setTerminalOpen(true);
     // Resume a past session (as a chat, or in a terminal), or start a new chat.
     const resume = typeof m.resume === "string" && /^[0-9a-f-]{36}$/i.test(m.resume) ? m.resume : undefined;
