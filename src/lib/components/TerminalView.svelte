@@ -68,6 +68,16 @@
     });
   }
 
+  /** The next frame, or 100 ms when none comes: a window that is covered,
+   *  minimised or on a locked screen draws no frames, and a terminal opened
+   *  there from a phone must still get its shell. */
+  function nextFrame(): Promise<void> {
+    return new Promise((resolve) => {
+      requestAnimationFrame(() => resolve());
+      setTimeout(resolve, 100);
+    });
+  }
+
   // JuliaMono is bundled (lazy) for full glyph coverage — braille,
   // box-drawing, dingbats — so TUI spinners/borders render instead of tofu.
   const MONO = '"JuliaMono", ui-monospace, "SF Mono", Menlo, Consolas, monospace';
@@ -278,7 +288,7 @@
     // Open the PTY only once the container has a real size, so the shell
     // starts at the correct width (no narrow initial layout).
     await waitForSize(el);
-    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    await nextFrame();
     doFit();
 
     // Listen before opening, so no early output is missed (a server
